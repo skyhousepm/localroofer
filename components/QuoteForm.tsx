@@ -1,9 +1,10 @@
 "use client";
 
-import { useState, useRef, FormEvent } from "react";
+import { useEffect, useState, useRef, FormEvent } from "react";
 import { CheckCircle, AlertCircle, Loader2 } from "lucide-react";
 import { track } from "@vercel/analytics";
 import { locations } from "@/lib/locations";
+import { PREFILL_ADDRESS_EVENT } from "@/lib/ui";
 
 /* ── Shared field style ───────────────────────────────────────────── */
 const fieldCls =
@@ -75,6 +76,17 @@ export default function QuoteForm({
   const startedAt = useRef(Date.now());
 
   const isLoading = status === "loading";
+
+  // The roof price box sends people here when their street is not measured yet;
+  // carry over the address they already typed so they don't type it twice.
+  useEffect(() => {
+    function prefill(e: Event) {
+      const address = (e as CustomEvent<{ address?: string }>).detail?.address;
+      if (address) setFields((prev) => (prev.address ? prev : { ...prev, address }));
+    }
+    window.addEventListener(PREFILL_ADDRESS_EVENT, prefill);
+    return () => window.removeEventListener(PREFILL_ADDRESS_EVENT, prefill);
+  }, []);
 
   function handleChange(
     e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>

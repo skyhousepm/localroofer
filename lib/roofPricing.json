@@ -1,0 +1,137 @@
+{
+  "currency": "CAD",
+  "hst": 0.13,
+  "prices_include_hst": false,
+  "as_of": "2026-12",
+  "materials": [
+    {
+      "id": "asphalt",
+      "label": "Architectural asphalt shingles",
+      "per_square": { "low": 500, "mid": 610, "high": 770 }
+    },
+    {
+      "id": "premium_asphalt",
+      "label": "Premium designer asphalt shingles (heavyweight slate- or shake-look)",
+      "per_square": { "low": 700, "mid": 860, "high": 1100 }
+    },
+    {
+      "id": "metal",
+      "label": "Steel roofing (interlocking steel shingles to standing seam)",
+      "per_square": { "low": 1000, "mid": 1400, "high": 2000 }
+    }
+  ],
+  "flat": {
+    "label": "Flat roof membrane",
+    "per_square": { "low": 900, "mid": 1250, "high": 1700 }
+  },
+  "includes": [
+    "Tear-off of one existing layer of shingles",
+    "Bin, haul-away and disposal of the old roof",
+    "Synthetic underlayment over the whole deck",
+    "Ice and water shield at the eaves (Ontario Building Code: at least 900 mm up the slope and 300 mm past the inside of the outside wall) and in the valleys",
+    "Drip edge, starter strip, and hip and ridge caps",
+    "Standard plumbing-pipe flashings and like-for-like roof vents",
+    "Nails, labour, clean-up and magnetic nail sweep",
+    "Not included: HST, rotten decking, chimney or skylight flashing, extra layers of old shingles, eavestroughs, soffit and fascia"
+  ],
+  "waste": { "gable": 0.10, "hip": 0.15, "complex": 0.20 },
+  "hip_if_facets_at_least": 4,
+  "complex_if_facets_at_least": 10,
+  "pitch_multiplier": [
+    { "min12": 0, "mult": 1.0 },
+    { "min12": 7, "mult": 1.08 },
+    { "min12": 9, "mult": 1.15 },
+    { "min12": 11, "mult": 1.25 }
+  ],
+  "storey_multiplier": { "10": 1.0, "15": 1.03, "20": 1.07, "30": 1.15 },
+  "complexity_multiplier": [
+    { "min_facets": 0, "mult": 1.0 },
+    { "min_facets": 10, "mult": 1.08 },
+    { "min_facets": 16, "mult": 1.15 }
+  ],
+  "min_job": 3500,
+  "range_pct": { "conf2": 0.10, "conf1": 0.15 },
+  "could_change": [
+    "HST of 13% is added on top of the price shown.",
+    "Soft or rotten plywood found once the old shingles are off: about $120 per sheet replaced, and most roofs need 0 to 5 sheets ($0 to $600).",
+    "An old board deck that must be fully re-sheeted with plywood: about $325 per square, roughly $5,000 to $6,500 on a typical house.",
+    "A second layer of old shingles under the top one: about $100 more per square, roughly $1,500 to $2,000 on a typical house. A third layer or old cedar underneath: about $200 more per square.",
+    "New flashing around a brick chimney: about $600 to $900 per chimney.",
+    "Re-flashing a skylight: about $250 to $600 each. Replacing the skylight itself costs more and is quoted separately.",
+    "Hard access, such as no driveway for the bin or a tight downtown lot: about $100 to $400.",
+    "Low-slope sections (under 4/12) need full membrane coverage under the shingles, and flat sections are priced as flat roofing.",
+    "Shingle brand and grade, and which contractor you pick: the same roof can be quoted about 18% lower or 26% higher than our middle price.",
+    "Winter work: planned shingle jobs are usually booked for weather above about 5°C. Emergency winter work can cost 15% to 25% more.",
+    "Eavestroughs, soffit, fascia and attic insulation or ventilation upgrades are not part of this price."
+  ],
+  "sources": [
+    {
+      "url": "https://buildersontario.com/roof-replacement-cost-ontario/",
+      "says": "2026 Ontario: shingles $5.50 to $8.50 per sq ft of roof, metal $10.50 to $16, flat (two-ply modified bitumen, EPDM or TPO) $9 to $16, all installed and before HST. Typical bungalow in architectural shingles $13,000 to $18,000 with HST; two-storey with a complex roof $16,000 to $25,000; standing seam steel $30,000 to $40,000."
+    },
+    {
+      "url": "https://buildersontario.com/roof-replacement-cost-calculator/",
+      "says": "Rates include tear-off of one layer, disposal, synthetic underlayment, ice and water shield at eaves and valleys, drip edge, standard pipe flashings and nails; installed, before HST. Decking $120 per 4x8 sheet installed; full re-sheet $3.25 per sq ft; second layer +$1.00 per sq ft, third layer or cedar +$2.00. 1,600 sq ft bungalow, 6/12 gable, one chimney, one layer off: $13,000 to $17,000 with HST; same house in standing seam $32,000 to $39,000."
+    },
+    {
+      "url": "https://buildersontario.com/metal-roof-cost-calculator/",
+      "says": "2026 Ontario installed, before HST: exposed-fastener panels $8.50 to $13 per sq ft, interlocking metal shingles $11 to $18, standing seam $13 to $22. Five quotes for one 2,100 sq ft Toronto roof ranged from $11,300 to $39,000 before HST."
+    },
+    {
+      "url": "https://buildersontario.com/roof-tear-off-and-decking-cost/",
+      "says": "Re-sheeting a full board deck runs $2.75 to $3.75 per sq ft."
+    },
+    {
+      "url": "https://www.homestars.com/roofing/price-guides/roofing-cost-toronto",
+      "says": "Toronto asphalt shingle installation averages about $13,000, with a range of $7,800 to $22,000. Tight access in Toronto can add $100 to $400. Labour $2.50 to $5.00 per sq ft."
+    },
+    {
+      "url": "https://greenbuildingcanada.ca/roof-replacement-costs-ontario/",
+      "says": "Ontario shingles $5 to $9 per sq ft, premium options up to $12 per sq ft; decking replacement is extra (undated)."
+    },
+    {
+      "url": "https://renoquotes.com/en/blog/flat-roof-replacement-cost-per-square-foot-in-canada-in-2026",
+      "says": "Canada 2026, materials and labour: TPO $12 to $18 per sq ft, EPDM $11 to $17, two-ply modified bitumen $15 to $25."
+    },
+    {
+      "url": "https://www.renoquotes.com/en/blog/roof-replacement-cost-in-canada-2026-how-much-does-it-cost",
+      "says": "Moisture-damaged plywood replacement about $75 to $130 per sheet."
+    },
+    {
+      "url": "https://www.roofcalc.org/designer-shingles",
+      "says": "US figures: designer asphalt shingles $7 to $12 per sq ft installed versus $4.50 to $7.50 for architectural, a ratio of about 1.5. Used only for the ratio; no Ontario price was found."
+    },
+    {
+      "url": "https://www.roofcalc.org/roofing-shingles-calculator/",
+      "says": "Waste of 7.5% to 10% for gable roofs and 15% for hip roofs is typical; order quantity is measured area plus the waste allowance."
+    },
+    {
+      "url": "https://www.oneclickcode.com/blog/the-roofing-contractors-guide-to-shingle-waste-factor-calculation",
+      "says": "Simple gables 5% to 10% waste, hips 10% to 15% or more, cut-up roofs with many valleys and dormers 15% to 20%."
+    },
+    {
+      "url": "https://www.aboutdarwin.com/how-roof-pitch-affects-roof-replacement-cost/",
+      "says": "Most contractors start a steep-slope premium at 7/12 or 8/12, typically 10% to 25%, with a second jump above 10/12."
+    },
+    {
+      "url": "https://build-folio.com/contractor-guides/how-to-bid-roofing-job/",
+      "says": "Steep-pitch labour surcharge of 20% to 50% above 8/12; roof jacks, toe boards and harnesses from 7/12; extra layers of tear-off +$75 to $125 per square per layer (US guide)."
+    },
+    {
+      "url": "https://renohouse.ca/blog/chimney-flashing-leak-repair-toronto",
+      "says": "Toronto: chimney flashing done during a re-roof costs about $600 to $900 extra versus $1,200 or more on its own; skylight re-flash $240 to $580 each."
+    },
+    {
+      "url": "https://www.ontario.ca/page/your-rights-when-starting-home-renovations-or-repairs",
+      "says": "If a written estimate is part of the contract, the final price cannot be more than 10% above it unless you agree to a new price in a signed change. Home renovation contracts over $50 must be in writing."
+    },
+    {
+      "url": "https://www.buildingcode.online/1940.html",
+      "says": "Ontario Building Code 9.26.5.1: eave protection on shingle roofs from the roof edge at least 900 mm up the slope to a line at least 300 mm inside the inner face of the exterior wall; not required over unheated garages, carports and porches (2012 code text; 2024 edition not seen)."
+    },
+    {
+      "url": "https://jiffyondemand.com/learn-more/roofing-cost-in-toronto-ontario",
+      "says": "Toronto asphalt $3.00 to $5.50 per sq ft or $350 to $550 per square; 800 sq ft house $2,400 to $3,200 (undated and well below 2026 sources; treated as out of date)."
+    }
+  ]
+}

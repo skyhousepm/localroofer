@@ -23,6 +23,7 @@ import ContractorCard from "@/components/ContractorCard";
 import QuoteForm from "@/components/QuoteForm";
 import { SITE_URL } from "@/lib/site";
 import PageHero from "@/components/PageHero";
+import RoofPriceCard from "@/components/RoofPriceCard";
 
 /* ── Static params ───────────────────────────────────────────────── */
 export function generateStaticParams() {
@@ -108,6 +109,15 @@ export default async function ServicePage({
       >
         <p>{service.tagline}</p>
       </PageHero>
+
+      {/* ── Instant roof price (replacement only: it prices a full re-roof) ── */}
+      {service.slug === "roof-replacement" && (
+        <section id="roof-price" className="bg-white py-12 px-4 border-b border-slate-200 scroll-mt-28">
+          <div className="max-w-2xl mx-auto">
+            <RoofPriceCard page="service" />
+          </div>
+        </section>
+      )}
 
       {/* ── Trust badges ──────────────────────────────────────────── */}
       <section className="bg-slate-50 py-14 px-4">

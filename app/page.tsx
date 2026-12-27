@@ -4,7 +4,7 @@ import {
   MapPin, PhoneCall, ShieldCheck, Sun, Timer, Users, Wind, Wrench, type LucideIcon,
 } from "lucide-react";
 import QuoteForm from "@/components/QuoteForm";
-import SearchHero from "@/components/SearchHero";
+import RoofPriceCard from "@/components/RoofPriceCard";
 import ContractorCard from "@/components/ContractorCard";
 import { locations } from "@/lib/locations";
 import { services } from "@/lib/services";
@@ -161,15 +161,23 @@ export default function HomePage() {
 
       {/* ══ HERO ══════════════════════════════════════════════════════ */}
       <section className="bg-trust-50 border-b border-trust-100">
-        <div className={`${container} py-14 sm:py-20 grid lg:grid-cols-[1.15fr_1fr] gap-10 lg:gap-14 items-center`}>
-          <div>
-            <p className="inline-flex items-center gap-2 text-sm font-semibold text-trust-700 bg-white border border-trust-200 px-3 py-1 rounded-full mb-6">
+        {/* On a phone the order is headline, address box, then the rest; on a laptop the box sits beside both text blocks */}
+        <div className={`${container} pt-8 pb-14 sm:py-20 grid lg:grid-cols-[1.15fr_1fr] lg:grid-rows-[auto_1fr] gap-x-10 lg:gap-x-14 gap-y-6 lg:gap-y-0 items-start`}>
+          <div className="lg:col-start-1 lg:row-start-1">
+            <p className="inline-flex items-center gap-2 text-sm font-semibold text-trust-700 bg-white border border-trust-200 px-3 py-1 rounded-full mb-4 sm:mb-6">
               <MapPin className="w-4 h-4" aria-hidden />
               Toronto &amp; the Greater Toronto Area
             </p>
-            <h1 className="text-4xl sm:text-5xl lg:text-[3.4rem] font-bold text-slate-900 leading-[1.1] tracking-tight mb-5 text-balance">
+            <h1 className="text-4xl sm:text-5xl lg:text-[3.4rem] font-bold text-slate-900 leading-[1.1] tracking-tight lg:mb-5 text-balance">
               Find a trusted roofer in <span className="text-trust-700">Toronto &amp; the GTA</span>
             </h1>
+          </div>
+
+          <div id="roof-price" className="lg:col-start-2 lg:row-start-1 lg:row-span-2 scroll-mt-28">
+            <RoofPriceCard page="home" />
+          </div>
+
+          <div className="lg:col-start-1 lg:row-start-2">
             <p className="text-lg sm:text-xl text-slate-600 leading-relaxed mb-8 max-w-xl">
               Tell us about your roof and we&apos;ll connect you with an insured local roofing contractor. Free quotes, no obligation.
             </p>
@@ -193,18 +201,6 @@ export default function HomePage() {
                 </li>
               ))}
             </ul>
-          </div>
-
-          <div className="bg-white rounded-2xl border border-slate-200 p-6 sm:p-8 shadow-[0_1px_2px_rgba(15,23,42,0.06)]">
-            <h2 className="text-xl font-bold text-slate-900 mb-1">Find roofers near you</h2>
-            <p className="text-sm text-slate-600 mb-6">Pick a service and your city to see local contractors.</p>
-            <SearchHero />
-            <p className="text-sm text-slate-600 mt-5 pt-5 border-t border-slate-100">
-              Would rather we do the matching?{" "}
-              <Link href="#quote" className="font-semibold text-trust-700 hover:underline underline-offset-4">
-                Send a quote request
-              </Link>
-            </p>
           </div>
         </div>
       </section>

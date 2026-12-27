@@ -8,6 +8,8 @@ import ContractorCard from "@/components/ContractorCard";
 import QuoteForm from "@/components/QuoteForm";
 import { SITE_URL } from "@/lib/site";
 import PageHero from "@/components/PageHero";
+import RoofPriceCard from "@/components/RoofPriceCard";
+import { isCityMeasured } from "@/lib/roofCoverage";
 
 /* ── Static params — pre-render every city at build time ─────────── */
 export function generateStaticParams() {
@@ -76,6 +78,15 @@ export default async function CityPage({ params: paramsPromise }: { params: Prom
       >
         <p>{city.description}</p>
       </PageHero>
+
+      {/* ── Instant roof price — only in cities where roofs have been measured ── */}
+      {isCityMeasured(city.name) && (
+        <section id="roof-price" className="bg-white py-12 px-4 border-b border-slate-200 scroll-mt-28">
+          <div className="max-w-2xl mx-auto">
+            <RoofPriceCard page="city" title={`What would a new roof cost at your ${city.name} address?`} />
+          </div>
+        </section>
+      )}
 
       {/* ── Trust badges ──────────────────────────────────────────── */}
       <section className="bg-slate-50 py-14 px-4">

@@ -5,7 +5,9 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "start": "next start"
+    "start": "next start",
+    "test": "node --test test/roof.test.mjs",
+    "roofs:sync": "node scripts/sync-roofs.mjs"
   },
   "dependencies": {
     "@vercel/analytics": "^2.0.1",
