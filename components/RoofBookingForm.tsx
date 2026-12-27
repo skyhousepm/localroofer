@@ -4,7 +4,7 @@ import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "rea
 import { AlertCircle, CheckCircle, Loader2 } from "lucide-react";
 import { track } from "@vercel/analytics";
 import type { House } from "@/lib/roofLookup";
-import { formatPrice, splitLabel, type PricedRoof } from "@/lib/roofPricing";
+import { FLAT_MATERIAL_ID, formatPrice, splitLabel, type PricedRoof } from "@/lib/roofPricing";
 import { PRICING } from "@/lib/roofPricingConfig";
 import { PHONE_DISPLAY, PHONE_TEL } from "@/lib/site";
 import { ctaButton } from "@/lib/ui";
@@ -35,7 +35,8 @@ type Status = "idle" | "loading" | "success" | "error";
 /**
  * Booking request shown after the instant price. "booking" carries the price
  * the homeowner saw; "visit" is for roofs we could not price (low confidence
- * or flat) and asks for a free measuring visit instead.
+ * or an unusual size) and asks for a free measuring visit instead. A roof that
+ * is all flat is booked as flat membrane: there is no material to choose.
  */
 export default function RoofBookingForm({
   mode,
@@ -68,6 +69,7 @@ export default function RoofBookingForm({
   const headingRef = useRef<HTMLHeadingElement>(null);
   const doneRef = useRef<HTMLHeadingElement>(null);
   const isLoading = status === "loading";
+  const flatOnly = mode === "booking" && price?.roofKind === "flat";
 
   // Move focus into the form when it opens, and to the confirmation when it is sent
   useEffect(() => {
@@ -115,6 +117,7 @@ export default function RoofBookingForm({
             facets: house.roof.facets,
             storeys: house.roof.storeys,
             conf: house.roof.conf,
+            flatSquares: house.roof.flatSquares ?? 0,
           },
           priceShown: price ? { low: price.low, high: price.high, kind: price.kind } : null,
           page,
@@ -216,13 +219,21 @@ export default function RoofBookingForm({
             </select>
           </div>
           <div>
-            <label htmlFor={id("material")} className={labelCls}>Roofing material</label>
-            <select id={id("material")} name="material" value={materialId} onChange={(e) => onMaterialChange(e.target.value)} disabled={isLoading} className={fieldCls}>
-              {mode === "visit" && <option value="unsure">Not sure yet</option>}
-              {PRICING.materials.map((m) => (
-                <option key={m.id} value={m.id}>{splitLabel(m.label).name}</option>
-              ))}
-            </select>
+            <label htmlFor={id("material")} className={labelCls}>
+              {price?.roofKind === "part_flat" ? "Material for the sloped part" : "Roofing material"}
+            </label>
+            {flatOnly ? (
+              <select id={id("material")} name="material" value={FLAT_MATERIAL_ID} disabled className={fieldCls}>
+                <option value={FLAT_MATERIAL_ID}>{PRICING.flat?.label ?? "Flat roof membrane"}</option>
+              </select>
+            ) : (
+              <select id={id("material")} name="material" value={materialId} onChange={(e) => onMaterialChange(e.target.value)} disabled={isLoading} className={fieldCls}>
+                {mode === "visit" && <option value="unsure">Not sure yet</option>}
+                {PRICING.materials.map((m) => (
+                  <option key={m.id} value={m.id}>{splitLabel(m.label).name}</option>
+                ))}
+              </select>
+            )}
           </div>
         </div>
         <p className="text-xs text-slate-600 leading-relaxed -mt-1">

@@ -4,11 +4,18 @@
  * research — see its "sources") so they can be changed without touching code
  * and tested under `node --test`.
  *
- *   price = squares × (1 + waste) × per_square × pitch × storey × complexity
- *           (never below min_job), shown as price × (1 ± range_pct), HST on top.
+ *   pitched part = pitched squares × (1 + waste) × per_square × pitch × storey × complexity
+ *   flat part    = flat squares × flat.per_square.mid × storey          (no waste)
+ *   price        = pitched part + flat part (never below min_job),
+ *                  shown as price × (1 ± range), HST on top.
  *
  * `per_square` is a price per ORDERED square (measured area plus waste), so the
- * waste step must not be skipped.
+ * waste step must not be skipped. The material choice changes only the pitched
+ * part. A roof with a flat part always gets a range (see rangeFor), never a
+ * single firm price.
+ *
+ * The same rule is written in plain JavaScript in the try-it page (JOB1
+ * page/index.html, between PRICE-RULE-BEGIN and PRICE-RULE-END). Change both.
  */
 
 export interface PerSquare {
@@ -41,26 +48,35 @@ export interface PricingConfig {
   storey_multiplier: Record<string, number>;
   complexity_multiplier: { min_facets: number; mult: number }[];
   min_job: number;
-  /** Half-width of the shown range, by measurement confidence */
-  range_pct: { conf2: number; conf1: number };
+  /**
+   * Half-width of the shown range. conf2 / conf1: a roof with no flat part, by
+   * measurement confidence. flat: the least a roof with a flat part ever gets.
+   */
+  range_pct: { conf2: number; conf1: number; flat?: number };
+  /** Plain-words statement of the range and flat rules, for people editing the JSON */
+  range_rule?: string;
+  flat_rule?: string;
   could_change: string[];
 }
 
 export interface RoofInput {
-  /** Sloped area in roofing squares (1 square = 100 sq ft) */
+  /** Whole roof surface in roofing squares, pitched and flat parts together (1 square = 100 sq ft) */
   squares: number;
-  /** Dominant pitch, rise per 12 */
+  /** Pitch of the pitched part, rise per 12 */
   pitch12: number;
   facets: number;
   /** 1, 1.5, 2 or 3 */
   storeys: number;
   /** 0 low, 1 medium, 2 high */
   conf: number;
-  /** Share of the roof under 10 degrees, 0..1, when the survey export carries it */
-  flatShare?: number;
+  /** Flat part of the roof (under 10 degrees) in roofing squares, when the roof record carries it (flat10) */
+  flatSquares?: number;
 }
 
 export type RoofShape = "gable" | "hip" | "complex";
+
+/** pitched = no flat part · part_flat = both · flat = the pitched part is under MIN_PITCHED_SQUARES */
+export type RoofKind = "pitched" | "part_flat" | "flat";
 
 /** Why a roof gets a free visit instead of a number. */
 export type NoPriceReason = "low_confidence" | "flat_roof" | "unusual_size" | "unknown_material";
@@ -81,32 +97,76 @@ export interface PricedRoof {
   /** Half-width of the range as a fraction; 0 for a firm price */
   rangePct: number;
   shape: RoofShape;
+  roofKind: RoofKind;
   minJobApplied: boolean;
-  /** How the number was built, for the owner's email and for tests */
-  factors: { waste: number; pitch: number; storey: number; complexity: number; perSquare: number; orderedSquares: number };
+  /**
+   * How the number was built, for the "how it adds up" lines, the owner's email
+   * and tests. waste / pitch / complexity / perSquare / orderedSquares describe
+   * the pitched part (0 squares and neutral multipliers on a flat roof).
+   */
+  factors: {
+    waste: number;
+    pitch: number;
+    storey: number;
+    complexity: number;
+    perSquare: number;
+    orderedSquares: number;
+    pitchedSquares: number;
+    flatSquares: number;
+    /** Flat membrane price per square; 0 when the roof has no flat part */
+    flatPerSquare: number;
+    /** Dollars before the minimum job */
+    pitchedCost: number;
+    flatCost: number;
+  };
 }
 
 export type PriceResult = PricedRoof | { kind: "none"; reason: NoPriceReason };
 
 /* ── Rules that decide whether a roof is priced at all ─────────────── */
 
-/** Shingles are not laid below 2/12; under that the dominant surface is a flat roof. */
+/** Shingles are not laid below 2/12; under that the surface is a flat roof. */
 export const FLAT_PITCH12 = 2;
-/** A quarter or more of the roof flat: the flat part needs its own measure-up. */
-export const FLAT_SHARE_NO_PRICE = 0.25;
+/** With less pitched roof than this, the roof is priced as flat membrane only. */
+export const MIN_PITCHED_SQUARES = 1;
+/** Stands in for a material id on a roof that is all flat membrane. */
+export const FLAT_MATERIAL_ID = "flat";
 /** Outside this a "house" is a shed or an apartment block; a person should look. */
 export const MIN_SQUARES = 4;
 export const MAX_SQUARES = 100;
 
-/** True when the roof is flat or has a large flat part, so it cannot be priced as shingles. */
-export function isFlatRoof(roof: RoofInput): boolean {
-  return roof.pitch12 < FLAT_PITCH12 || (roof.flatShare ?? 0) >= FLAT_SHARE_NO_PRICE;
+/**
+ * Pitched and flat squares of a roof. Records written before the flat part was
+ * measured carry no flatSquares and count as all pitched. Under one square of
+ * pitched roof is edge noise: the whole roof is then flat.
+ */
+export function splitRoof(roof: RoofInput): { pitched: number; flat: number; kind: RoofKind } {
+  const squares = Number.isFinite(roof.squares) && roof.squares > 0 ? roof.squares : 0;
+  const measured = typeof roof.flatSquares === "number" && Number.isFinite(roof.flatSquares) ? roof.flatSquares : 0;
+  const flat = Math.min(Math.max(measured, 0), squares);
+  if (!(flat > 0)) return { pitched: squares, flat: 0, kind: "pitched" };
+  const pitched = squares - flat;
+  if (pitched < MIN_PITCHED_SQUARES) return { pitched: 0, flat: squares, kind: "flat" };
+  return { pitched, flat, kind: "part_flat" };
+}
+
+/** True when any of the roof is priced as flat membrane. */
+export function hasFlatPart(roof: RoofInput): boolean {
+  return splitRoof(roof).flat > 0;
+}
+
+/**
+ * True when the pitch reads flat but the record has no measured flat part (an
+ * older roof file): we cannot tell how much is membrane, so there is no price.
+ */
+export function isUnsplitFlatRoof(roof: RoofInput): boolean {
+  return roof.pitch12 < FLAT_PITCH12 && !hasFlatPart(roof);
 }
 
 export function noPriceReason(roof: RoofInput): NoPriceReason | null {
   if (!(roof.conf >= 1)) return "low_confidence";
   if (!Number.isFinite(roof.squares) || roof.squares < MIN_SQUARES || roof.squares > MAX_SQUARES) return "unusual_size";
-  if (!Number.isFinite(roof.pitch12) || isFlatRoof(roof)) return "flat_roof";
+  if (!Number.isFinite(roof.pitch12) || isUnsplitFlatRoof(roof)) return "flat_roof";
   return null;
 }
 
@@ -156,27 +216,55 @@ export interface PriceOptions {
   firmEnabled: boolean;
 }
 
+/** Published spread of flat-membrane prices as a half-width: (high − low) / (2 × mid). */
+export function flatSpread(cfg: PricingConfig): number {
+  const p = cfg.flat?.per_square;
+  return p && p.mid > 0 ? (p.high - p.low) / (2 * p.mid) : 0;
+}
+
+/**
+ * Half-width of the shown range. No flat part: the confidence band. With a
+ * flat part: the pitched dollars keep the confidence band, the flat dollars
+ * take the published membrane spread, weighted by their share of the price,
+ * and the result is never under range_pct.flat (see range_rule in the JSON).
+ */
+export function rangeFor(conf: 1 | 2, pitchedCost: number, flatCost: number, cfg: PricingConfig): number {
+  const base = conf === 2 ? cfg.range_pct.conf2 : cfg.range_pct.conf1;
+  if (!(flatCost > 0)) return base;
+  const flatWeight = flatCost / (pitchedCost + flatCost);
+  const blend = base * (1 - flatWeight) + flatSpread(cfg) * flatWeight;
+  return Math.max(base, cfg.range_pct.flat ?? 0.2, blend);
+}
+
 export function priceRoof(roof: RoofInput, materialId: string, cfg: PricingConfig, opts: PriceOptions): PriceResult {
   const reason = noPriceReason(roof);
   if (reason) return { kind: "none", reason };
 
-  const material = cfg.materials.find((m) => m.id === materialId);
-  if (!material) return { kind: "none", reason: "unknown_material" };
+  const split = splitRoof(roof);
+  // The material choice is for the pitched part; a roof that is all flat has none to choose
+  const material = split.kind === "flat" ? null : cfg.materials.find((m) => m.id === materialId);
+  if (split.kind !== "flat" && !material) return { kind: "none", reason: "unknown_material" };
+  if (split.flat > 0 && !cfg.flat) return { kind: "none", reason: "flat_roof" };
 
-  const shape = roofShape(roof.facets, cfg);
-  const waste = cfg.waste[shape];
-  const pitch = pitchMultiplier(roof.pitch12, cfg);
   const storey = storeyMultiplier(roof.storeys, cfg);
-  const complexity = complexityMultiplier(roof.facets, cfg);
-  const orderedSquares = roof.squares * (1 + waste);
+  const shape = roofShape(roof.facets, cfg);
+  const waste = material ? cfg.waste[shape] : 0;
+  const pitch = material ? pitchMultiplier(roof.pitch12, cfg) : 1;
+  const complexity = material ? complexityMultiplier(roof.facets, cfg) : 1;
+  const perSquare = material ? material.per_square.mid : 0;
+  const flatPerSquare = split.flat > 0 && cfg.flat ? cfg.flat.per_square.mid : 0;
+  const orderedSquares = split.pitched * (1 + waste);
 
-  const raw = orderedSquares * material.per_square.mid * pitch * storey * complexity;
+  const pitchedCost = orderedSquares * perSquare * pitch * storey * complexity;
+  const flatCost = split.flat * flatPerSquare * storey;
+  const raw = pitchedCost + flatCost;
   const minJobApplied = raw < cfg.min_job;
   const price = Math.max(raw, cfg.min_job);
 
   const conf: 1 | 2 = roof.conf >= 2 ? 2 : 1;
-  const firm = opts.firmEnabled && conf === 2;
-  const rangePct = firm ? 0 : conf === 2 ? cfg.range_pct.conf2 : cfg.range_pct.conf1;
+  // A roof with a flat part is never a single firm price
+  const firm = opts.firmEnabled && conf === 2 && split.flat === 0;
+  const rangePct = firm ? 0 : rangeFor(conf, pitchedCost, flatCost, cfg);
 
   // Round the ends outward so rounding never makes the range narrower than the rule
   const mid = roundTo(price, 10);
@@ -186,7 +274,7 @@ export function priceRoof(roof: RoofInput, materialId: string, cfg: PricingConfi
 
   return {
     kind: firm ? "firm" : "estimate",
-    materialId: material.id,
+    materialId: material ? material.id : FLAT_MATERIAL_ID,
     conf,
     low,
     mid,
@@ -197,14 +285,68 @@ export function priceRoof(roof: RoofInput, materialId: string, cfg: PricingConfi
     hstRate: cfg.hst,
     rangePct,
     shape,
+    roofKind: split.kind,
     minJobApplied,
-    factors: { waste, pitch, storey, complexity, perSquare: material.per_square.mid, orderedSquares },
+    factors: {
+      waste, pitch, storey, complexity, perSquare, orderedSquares,
+      pitchedSquares: split.pitched, flatSquares: split.flat, flatPerSquare, pitchedCost, flatCost,
+    },
   };
 }
 
-/** One result per material in the config, in config order. */
+/**
+ * One result per material in the config, in config order. A roof that is all
+ * flat has no material to choose: one result, for the flat membrane.
+ */
 export function priceAllMaterials(roof: RoofInput, cfg: PricingConfig, opts: PriceOptions): { material: PricingMaterial; price: PriceResult }[] {
+  if (splitRoof(roof).kind === "flat" && cfg.flat) {
+    const material = { id: FLAT_MATERIAL_ID, label: cfg.flat.label, per_square: cfg.flat.per_square };
+    return [{ material, price: priceRoof(roof, FLAT_MATERIAL_ID, cfg, opts) }];
+  }
   return cfg.materials.map((material) => ({ material, price: priceRoof(roof, material.id, cfg, opts) }));
+}
+
+/* ── How it adds up ────────────────────────────────────────────────── */
+
+/** "12.3" — squares as shown everywhere */
+export function formatSquares(squares: number): string {
+  return squares.toFixed(1);
+}
+
+/** What the homeowner is told when part of the roof is flat. Empty for a roof with no flat part. */
+export function flatSentence(p: PricedRoof): string {
+  if (p.roofKind === "part_flat") {
+    return `Part of this roof is flat (${formatSquares(p.factors.flatSquares)} squares). Flat sections are priced as membrane roofing and vary more, so this range is wider.`;
+  }
+  if (p.roofKind === "flat") {
+    return `This roof is flat (${formatSquares(p.factors.flatSquares)} squares). Flat roofs are priced as membrane roofing and vary more, so this range is wider.`;
+  }
+  return "";
+}
+
+/** The sum behind the middle of the estimate, one line per part of the roof. */
+export function explainPrice(p: PricedRoof, cfg: PricingConfig): string[] {
+  const f = p.factors;
+  const lines: string[] = [];
+  const storeys = f.storey !== 1 ? ` × ${f.storey} for height` : "";
+  if (f.pitchedSquares > 0) {
+    const material = cfg.materials.find((m) => m.id === p.materialId);
+    const name = material ? splitLabel(material.label).name.toLowerCase() : "roofing";
+    lines.push(
+      `${p.roofKind === "part_flat" ? "Sloped part: " : ""}${formatSquares(f.pitchedSquares)} squares + ${Math.round(f.waste * 100)}% waste for a ${p.shape} roof` +
+        ` = ${formatSquares(f.orderedSquares)} squares to order × ${formatCad(f.perSquare)} a square for ${name}` +
+        `${f.pitch !== 1 ? ` × ${f.pitch} for pitch` : ""}${storeys}${f.complexity !== 1 ? ` × ${f.complexity} for a cut-up roof` : ""}` +
+        ` = ${formatCad(roundTo(f.pitchedCost, 10))}`
+    );
+  }
+  if (f.flatSquares > 0) {
+    lines.push(
+      `${p.roofKind === "part_flat" ? "Flat part: " : ""}${formatSquares(f.flatSquares)} squares × ${formatCad(f.flatPerSquare)} a square for ${(cfg.flat?.label ?? "flat roof membrane").toLowerCase()}` +
+        `${storeys} = ${formatCad(roundTo(f.flatCost, 10))}. No waste or pitch allowance on flat roofing.`
+    );
+  }
+  if (p.minJobApplied) lines.push(`Held at the minimum job price of ${formatCad(cfg.min_job)}.`);
+  return lines;
 }
 
 /* ── Words ─────────────────────────────────────────────────────────── */

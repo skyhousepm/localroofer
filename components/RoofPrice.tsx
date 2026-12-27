@@ -8,7 +8,8 @@ import {
   type FetchJson, type FindResult, type House, type RoofMeta, type Street, type Suggestion,
 } from "@/lib/roofLookup";
 import {
-  describePitch, formatCad, formatPitch, formatPrice, formatStoreys, isFlatRoof, noPriceReason, priceAllMaterials, splitLabel,
+  FLAT_MATERIAL_ID, FLAT_PITCH12, describePitch, explainPrice, flatSentence, formatCad, formatPitch, formatPrice, formatSquares, formatStoreys,
+  hasFlatPart, noPriceReason, priceAllMaterials, splitLabel, splitRoof,
   type PricedRoof,
 } from "@/lib/roofPricing";
 import { PRICING } from "@/lib/roofPricingConfig";
@@ -43,8 +44,11 @@ function coverageWords(meta: RoofMeta | null): string {
  *
  * Wording rules (do not loosen without the evidence): the number is an
  * "estimate" shown as a range unless FIRM_PRICE_ENABLED is on and the roof is
- * confidence 2; confidence 1 gets a wider range; confidence 0 and flat roofs
- * get no price, only a free visit; the survey year is always stated.
+ * confidence 2 with no flat part; confidence 1 gets a wider range; a roof with
+ * a flat part gets a wider range still, is told so in plain words, and is
+ * never a firm price; a roof that is all flat shows a flat-membrane estimate
+ * with no material choice; confidence 0 gets no price, only a free visit; the
+ * survey year is always stated.
  */
 export default function RoofPrice({
   meta,
@@ -126,7 +130,7 @@ export default function RoofPrice({
     setSuggestions([]);
     closeList();
     const reason = noPriceReason(house.roof);
-    track("roof_price_shown", { page, conf: house.roof.conf, priced: reason === null, flat: isFlatRoof(house.roof) });
+    track("roof_price_shown", { page, conf: house.roof.conf, priced: reason === null, flat: hasFlatPart(house.roof) });
     setView({ type: "house", house });
   }
 
@@ -426,7 +430,8 @@ function RoofResult({
   const { roof } = house;
   const reason = noPriceReason(roof);
   const prices = useMemo(() => priceAllMaterials(roof, PRICING, { firmEnabled: FIRM_PRICE_ENABLED }), [roof]);
-  const [materialId, setMaterialId] = useState(reason ? "unsure" : PRICING.materials[0].id);
+  const split = splitRoof(roof);
+  const [materialId, setMaterialId] = useState(reason ? "unsure" : split.kind === "flat" ? FLAT_MATERIAL_ID : PRICING.materials[0].id);
   const [booking, setBooking] = useState(false);
   const groupName = useId();
 
@@ -435,7 +440,11 @@ function RoofResult({
 
   const years = surveyYears(meta?.flights);
   const latest = years[years.length - 1];
-  const flat = isFlatRoof(roof);
+  const sqFt = `${Math.round(roof.squares * 100).toLocaleString("en-CA")} sq ft`;
+  // A part-flat roof can read under 2/12 on its sloped part; "Flat" would be the wrong word for it
+  const pitchWord = split.kind === "flat" ? "Flat" : split.kind === "part_flat" && roof.pitch12 < FLAT_PITCH12 ? "Low" : formatPitch(roof.pitch12);
+  const flatNote = price ? flatSentence(price) : "";
+  const flatNoteCut = flatNote.indexOf(". ") + 1;
   const main = PRICING.could_change.slice(0, 5);
   const more = PRICING.could_change.slice(5);
 
@@ -454,9 +463,24 @@ function RoofResult({
       {/* Measurements — hidden when the survey could not see the roof well enough to trust them */}
       {roof.conf >= 1 && (
         <dl className="grid grid-cols-3 gap-2 sm:gap-3 mb-4">
-          <Fact label="Roof size" value={roof.squares.toFixed(1)} unit="squares" sub={`${Math.round(roof.squares * 100).toLocaleString("en-CA")} sq ft of roof`} />
-          <Fact label="Pitch" value={formatPitch(roof.pitch12)} sub={describePitch(roof.pitch12)} />
+          <Fact
+            label={split.kind === "part_flat" ? "Whole roof" : "Roof size"}
+            value={formatSquares(roof.squares)}
+            unit="squares"
+            sub={split.kind === "part_flat" ? `${sqFt}, sloped and flat` : split.kind === "flat" ? `${sqFt} of flat roof` : `${sqFt} of roof`}
+          />
+          <Fact
+            label={split.kind === "part_flat" ? "Pitch, sloped part" : "Pitch"}
+            value={pitchWord}
+            sub={split.kind === "flat" ? "flat or nearly flat" : describePitch(roof.pitch12)}
+          />
           <Fact label="Building" value={formatStoreys(roof.storeys).split(" ")[0]} unit={formatStoreys(roof.storeys).split(" ")[1]} sub={`${roof.facets} roof faces`} />
+          {split.kind === "part_flat" && (
+            <div className="col-span-3 grid grid-cols-2 gap-2 sm:gap-3">
+              <Fact label="Sloped part" value={formatSquares(split.pitched)} unit="squares" sub="priced in the material you pick" />
+              <Fact label="Flat part" value={formatSquares(split.flat)} unit="squares" sub="priced as flat membrane" />
+            </div>
+          )}
         </dl>
       )}
 
@@ -474,9 +498,20 @@ function RoofResult({
 
       {price ? (
         <>
-          {/* Material */}
+          {/* Said plainly, before any number: part of this roof is flat and that widens the range */}
+          {flatNote && (
+            <p role="note" className="rounded-xl border border-trust-200 bg-trust-50 px-4 py-3 text-sm text-slate-800 leading-relaxed mb-5">
+              <strong className="font-semibold text-slate-900">{flatNote.slice(0, flatNoteCut)}</strong>
+              {flatNote.slice(flatNoteCut)}
+            </p>
+          )}
+
+          {/* Material — only the sloped part has a choice; a roof that is all flat has none */}
+          {price.roofKind !== "flat" && (
           <fieldset className="mb-5">
-            <legend className="text-sm font-semibold text-slate-800 mb-2">Roofing material</legend>
+            <legend className="text-sm font-semibold text-slate-800 mb-2">
+              {price.roofKind === "part_flat" ? "Roofing material for the sloped part" : "Roofing material"}
+            </legend>
             <div className="grid gap-2">
               {prices.map(({ material, price: p }) => {
                 if (p.kind === "none") return null;
@@ -509,11 +544,18 @@ function RoofResult({
               })}
             </div>
           </fieldset>
+          )}
 
           {/* Price */}
           <div className="rounded-xl border-2 border-trust-700 bg-white p-4 sm:p-5 mb-4">
             <p className="text-sm font-semibold text-trust-700">
-              {price.kind === "firm" ? "Firm price" : price.conf === 2 ? "Estimate" : "Estimate — wider range"}
+              {price.kind === "firm"
+                ? "Firm price"
+                : price.roofKind === "flat"
+                  ? "Flat roof estimate — wider range"
+                  : price.conf === 2 && price.roofKind === "pitched"
+                    ? "Estimate"
+                    : "Estimate — wider range"}
               <span className="text-slate-600 font-normal"> · before HST</span>
             </p>
             <p className="font-heading font-bold text-slate-900 text-[1.7rem] sm:text-4xl leading-tight tabular-nums whitespace-nowrap mt-1">
@@ -525,11 +567,23 @@ function RoofResult({
             <p className="text-sm text-slate-700 leading-relaxed mt-3 pt-3 border-t border-slate-200">
               {price.kind === "firm"
                 ? "This is a firm price for the work listed under “What the price includes”. Only the items listed below can change it, and only if you agree in writing first."
+                : price.roofKind !== "pitched"
+                  ? `This is an estimate, not a firm price. ${price.roofKind === "flat" ? "A flat roof" : "The flat part"} is priced by the membrane, the drainage and what is under the surface, and none of that can be seen from the air, so the range is ${Math.round(price.rangePct * 100)}% either side of ${formatCad(price.mid)}. A roofer confirms the size, the membrane and the final price with you before any work is booked.`
                 : price.conf === 2
                   ? "This is an estimate, not a firm price. Two separate survey flights agree on the size of this roof. A roofer confirms the final price with you before any work is booked."
                   : "This is an estimate, not a firm price. The range is wider because this roof was harder to measure from the air — for example trees over the roof, a roof joined to a neighbour, or only one clear survey flight. A roofer confirms the size and the final price with you before any work is booked."}
               {price.minJobApplied && ` Small roofs are priced at the minimum job of ${formatCad(PRICING.min_job)}.`}
             </p>
+            {price.roofKind !== "pitched" && (
+              <div className="text-sm text-slate-700 leading-relaxed mt-3 pt-3 border-t border-slate-200">
+                <p className="font-semibold text-slate-900 mb-1">How it adds up</p>
+                <ul className="space-y-1">
+                  {explainPrice(price, PRICING).map((line) => (
+                    <li key={line}>{line}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </div>
 
           {/* Book */}
@@ -574,25 +628,34 @@ function RoofResult({
             )}
             <details className="mt-1 text-sm">
               <summary className="cursor-pointer font-semibold text-trust-700 py-1.5">What the price includes</summary>
-              <ul className="list-disc pl-5 space-y-1.5 text-slate-700 leading-relaxed mt-1">
-                {PRICING.includes.map((item) => (
-                  <li key={item}>{item}</li>
-                ))}
-              </ul>
+              {price.roofKind !== "flat" && (
+                <ul className="list-disc pl-5 space-y-1.5 text-slate-700 leading-relaxed mt-1">
+                  {PRICING.includes.map((item) => (
+                    <li key={item}>{item}</li>
+                  ))}
+                </ul>
+              )}
+              {price.roofKind !== "pitched" && (
+                <p className="text-slate-700 leading-relaxed mt-2">
+                  {price.roofKind === "part_flat" ? "The list above is for the sloped part. The flat part is" : "A flat roof is"} priced per square, installed, for a new
+                  membrane (two-ply modified bitumen, EPDM or TPO), from published Ontario price guides. A roofer confirms the membrane and
+                  what is included before any work is booked. HST is not included.
+                </p>
+              )}
             </details>
           </div>
         </>
       ) : (
         <>
-          {/* No online price: low confidence, flat roof, or a size we do not price online */}
+          {/* No online price: low confidence, a flat reading with no measured flat part, or a size we do not price online */}
           <div className="rounded-xl border-2 border-trust-700 bg-white p-4 sm:p-5 mb-4">
             <p className="text-sm font-semibold text-trust-700">No online price for this roof</p>
             <p className="font-heading font-bold text-slate-900 text-xl leading-snug mt-1">This one needs a free visit</p>
             <p className="text-sm text-slate-700 leading-relaxed mt-2">
               {reason === "low_confidence"
                 ? "The survey could not see this roof clearly enough for us to trust the measurement — usually heavy tree cover, a roof joined to a neighbour, or work done since the flights. We would rather not show a number than show a wrong one."
-                : reason === "flat_roof" || flat
-                  ? "This roof is flat, or has a large flat part. Flat roofs are priced by the membrane, the drainage and what is under the surface, and none of that can be seen from the air."
+                : reason === "flat_roof"
+                  ? "This roof reads as flat, and our file for it does not say how much of it is. Flat roofs are priced by the membrane, the drainage and what is under the surface, and none of that can be seen from the air."
                   : "The measured size is outside what we price online for a house, so a roofer should look at it in person."}{" "}
               A roofer measures it on site and gives you a written quote, at no cost.
             </p>

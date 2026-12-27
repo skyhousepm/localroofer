@@ -50,7 +50,9 @@
     { "min_facets": 16, "mult": 1.15 }
   ],
   "min_job": 3500,
-  "range_pct": { "conf2": 0.10, "conf1": 0.15 },
+  "range_pct": { "conf2": 0.10, "conf1": 0.15, "flat": 0.20 },
+  "range_rule": "Half-width of the shown range. Roof with no flat part: conf2 when two survey flights agree, conf1 otherwise. Roof with a flat part (flat10 in the roof record): the sloped part keeps its conf2 or conf1 band, the flat part takes the published spread of flat-membrane prices, (flat.per_square.high - flat.per_square.low) / (2 x flat.per_square.mid) = 0.32, each weighted by its share of the price, and the result is never under range_pct.flat (0.20). So an all-flat roof shows plus or minus 32% and a mostly sloped roof with a flat addition shows plus or minus 20%. A roof with a flat part never gets a single firm price.",
+  "flat_rule": "Flat squares (flat10 / 10) x flat.per_square.mid x storey multiplier; no waste, no pitch or complexity multiplier. The material choice changes only the sloped part. When the sloped part is under 1 square the whole roof is priced as flat membrane and no material choice is offered.",
   "could_change": [
     "HST of 13% is added on top of the price shown.",
     "Soft or rotten plywood found once the old shingles are off: about $120 per sheet replaced, and most roofs need 0 to 5 sheets ($0 to $600).",

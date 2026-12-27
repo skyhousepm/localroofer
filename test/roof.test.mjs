@@ -7,7 +7,8 @@ import { fileURLToPath } from "node:url";
 
 import {
   priceRoof, priceAllMaterials, roofShape, pitchMultiplier, storeyMultiplier, complexityMultiplier,
-  isFlatRoof, noPriceReason, formatPrice, formatPitch, formatStoreys,
+  splitRoof, hasFlatPart, isUnsplitFlatRoof, flatSpread, rangeFor, flatSentence, explainPrice, FLAT_MATERIAL_ID,
+  noPriceReason, formatPrice, formatPitch, formatStoreys,
 } from "../lib/roofPricing.ts";
 import {
   createRoofLookup, fnv1a, shardFor, streetKey, parseAddress, streetFilePrefixes, describeSurvey, surveyYears,
@@ -15,8 +16,23 @@ import {
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const cfg = JSON.parse(readFileSync(join(root, "lib", "roofPricing.json"), "utf8"));
-const roofsDir = join(root, "public", "roofs");
+// The lookup tests read a fixed copy of the 2019 trial (old-format records, 6 items each), not
+// public/roofs, so they do not change when a new roof export is synced into the site.
+const roofsDir = join(root, "test", "fixtures", "roofs");
 const readRoofs = async (p) => (existsSync(join(roofsDir, p)) ? JSON.parse(readFileSync(join(roofsDir, p), "utf8")) : null);
+const liveDir = join(root, "public", "roofs");
+const readLive = async (p) => (existsSync(join(liveDir, p)) ? JSON.parse(readFileSync(join(liveDir, p), "utf8")) : null);
+
+/** A one-street roof file in memory, for records in the old and the new format. */
+function memoryRoofs(records) {
+  const key = "teststreetave|toronto";
+  const files = {
+    "meta.json": { version: 1, generated: "2026-12-27", houses: Object.keys(records).length, streets: 1, shards: 1, coverage: "test", flights: ["GTA2015", "York_2019"] },
+    "streets/te.json": [["Test Street Ave", "Toronto", key, 0]],
+    "h/0.json": { [key]: records },
+  };
+  return async (p) => files[p] ?? null;
+}
 
 const OFF = { firmEnabled: false };
 const ON = { firmEnabled: true };
@@ -74,18 +90,120 @@ test("storeys and complexity multiply the price", () => {
   near(cutUp.mid, 30 * 1.2 * 610 * 1.08 * 1.07 * 1.08, 10);
 });
 
-test("flat roof: no price, whatever the confidence", () => {
-  const flat = { squares: 24.7, pitch12: 0, facets: 4, storeys: 2, conf: 2 }; // 186 Airdrie Rd
-  assert.equal(isFlatRoof(flat), true);
+test("old-format record that reads flat (no measured flat part): no price, whatever the confidence", () => {
+  const flat = { squares: 24.7, pitch12: 0, facets: 4, storeys: 2, conf: 2 }; // 186 Airdrie Rd in the trial data
+  assert.equal(isUnsplitFlatRoof(flat), true);
+  assert.equal(hasFlatPart(flat), false);
   assert.deepEqual(priceRoof(flat, "asphalt", cfg, OFF), { kind: "none", reason: "flat_roof" });
   assert.deepEqual(priceRoof(flat, "asphalt", cfg, ON), { kind: "none", reason: "flat_roof" });
 });
 
-test("flat-share roof: a pitched roof with a large flat part gets no price", () => {
-  const mixed = { ...typical, flatShare: 0.4 };
-  assert.equal(isFlatRoof(mixed), true);
-  assert.equal(priceRoof(mixed, "asphalt", cfg, OFF).kind, "none");
-  assert.equal(priceRoof({ ...typical, flatShare: 0.1 }, "asphalt", cfg, OFF).kind, "estimate");
+test("the pricing file documents the flat range rule", () => {
+  assert.equal(cfg.range_pct.flat, 0.2);
+  assert.ok(cfg.range_pct.flat > cfg.range_pct.conf1, "a roof with a flat part is never tighter than a pitched one");
+  near(flatSpread(cfg), 0.32, 0.0001); // (1700 − 900) / (2 × 1250)
+  assert.match(cfg.range_rule, /0\.32/);
+  assert.match(cfg.flat_rule, /no waste/);
+});
+
+// A two-storey semi with a flat rear addition: 19.6 squares in all, 6.1 of them flat, steep front slope
+const partFlat = { squares: 19.6, flatSquares: 6.1, pitch12: 8, facets: 4, storeys: 2, conf: 1 };
+
+test("part flat: pitched squares priced as the material, flat squares as membrane", () => {
+  assert.deepEqual(splitRoof(partFlat), { pitched: 19.6 - 6.1, flat: 6.1, kind: "part_flat" });
+  const p = priceRoof(partFlat, "asphalt", cfg, OFF);
+  assert.equal(p.kind, "estimate");
+  assert.equal(p.roofKind, "part_flat");
+  assert.equal(p.materialId, "asphalt");
+  const pitched = 13.5 * 1.15 * 610 * 1.08 * 1.07; // hip waste, 8/12, two storeys
+  const flat = 6.1 * 1250 * 1.07; // no waste, storey multiplier only
+  near(p.factors.pitchedCost, pitched, 0.01);
+  near(p.factors.flatCost, flat, 0.01);
+  near(p.mid, pitched + flat, 5);
+  assert.deepEqual([p.factors.waste, p.factors.pitch, p.factors.storey, p.factors.complexity], [0.15, 1.08, 1.07, 1]);
+  near(p.factors.pitchedSquares, 13.5, 1e-9);
+  assert.equal(p.factors.flatSquares, 6.1);
+  assert.equal(p.factors.flatPerSquare, 1250);
+});
+
+test("part flat: the material choice changes only the pitched part", () => {
+  const all = priceAllMaterials(partFlat, cfg, OFF);
+  assert.equal(all.length, cfg.materials.length);
+  const [asphalt, , metal] = all.map((r) => r.price);
+  assert.equal(asphalt.factors.flatCost, metal.factors.flatCost);
+  near(metal.factors.pitchedCost / asphalt.factors.pitchedCost, 1400 / 610, 1e-9);
+  near(metal.mid - asphalt.mid, metal.factors.pitchedCost - asphalt.factors.pitchedCost, 10);
+});
+
+test("part flat: range at least ±20%, wider as the flat share of the price grows, never firm", () => {
+  const small = priceRoof({ ...typical, flatSquares: 1.5 }, "asphalt", cfg, OFF); // conf 2, small flat porch roof
+  assert.equal(small.rangePct, 0.2, "the floor, even when two flights agree");
+  assert.ok(small.low <= small.mid * 0.8 && small.high >= small.mid * 1.2);
+
+  const p = priceRoof(partFlat, "asphalt", cfg, OFF);
+  const w = p.factors.flatCost / (p.factors.pitchedCost + p.factors.flatCost);
+  near(p.rangePct, 0.15 * (1 - w) + 0.32 * w, 1e-9);
+  assert.ok(p.rangePct > 0.2 && p.rangePct < 0.32);
+  assert.equal(rangeFor(1, 1000, 0, cfg), 0.15, "no flat part: the confidence band, as before");
+  assert.equal(rangeFor(2, 1000, 0, cfg), 0.1);
+  assert.equal(rangeFor(1, 9000, 1000, cfg), 0.2);
+  near(rangeFor(1, 0, 1000, cfg), 0.32, 1e-9);
+
+  for (const conf of [1, 2]) {
+    const firmTry = priceRoof({ ...partFlat, conf }, "asphalt", cfg, ON);
+    assert.equal(firmTry.kind, "estimate", "a roof with a flat part never qualifies for a firm price");
+    assert.ok(firmTry.high > firmTry.low);
+    assert.ok(firmTry.rangePct >= 0.2);
+  }
+  assert.equal(priceRoof({ ...partFlat, conf: 0 }, "asphalt", cfg, OFF).kind, "none", "confidence 0 still means no price");
+});
+
+test("part flat: the homeowner is told in plain words, and the sum is shown", () => {
+  const p = priceRoof(partFlat, "asphalt", cfg, OFF);
+  assert.equal(flatSentence(p), "Part of this roof is flat (6.1 squares). Flat sections are priced as membrane roofing and vary more, so this range is wider.");
+  const lines = explainPrice(p, cfg);
+  assert.equal(lines.length, 2);
+  assert.match(lines[0], /^Sloped part: 13\.5 squares \+ 15% waste for a hip roof = 15\.5 squares to order × \$610 a square/);
+  assert.match(lines[1], /^Flat part: 6\.1 squares × \$1,250 a square for flat roof membrane × 1\.07 for height = \$8,160/);
+  assert.equal(flatSentence(priceRoof(typical, "asphalt", cfg, OFF)), "");
+});
+
+// A flat-roofed row house: 12.4 squares, all but 0.4 of them flat
+const allFlat = { squares: 12.4, flatSquares: 12.0, pitch12: 0, facets: 1, storeys: 2, conf: 1 };
+
+test("fully flat (pitched part under 1 square): flat-membrane estimate only, no material choice", () => {
+  assert.deepEqual(splitRoof(allFlat), { pitched: 0, flat: 12.4, kind: "flat" });
+  assert.equal(noPriceReason(allFlat), null);
+  const p = priceRoof(allFlat, "asphalt", cfg, OFF);
+  assert.equal(p.kind, "estimate");
+  assert.equal(p.roofKind, "flat");
+  assert.equal(p.materialId, FLAT_MATERIAL_ID);
+  near(p.mid, 12.4 * 1250 * 1.07, 5); // the whole roof as membrane, no waste, storey multiplier only
+  assert.equal(p.factors.pitchedCost, 0);
+  near(p.rangePct, 0.32, 1e-9);
+  assert.ok(p.low <= p.mid * 0.68 && p.high >= p.mid * 1.32);
+  assert.deepEqual(priceRoof(allFlat, "metal", cfg, OFF), p, "the material makes no difference");
+  assert.deepEqual(priceRoof(allFlat, FLAT_MATERIAL_ID, cfg, OFF), p);
+
+  const all = priceAllMaterials(allFlat, cfg, OFF);
+  assert.equal(all.length, 1);
+  assert.equal(all[0].material.id, FLAT_MATERIAL_ID);
+  assert.equal(all[0].material.label, cfg.flat.label);
+
+  assert.equal(priceRoof({ ...allFlat, conf: 2 }, "asphalt", cfg, ON).kind, "estimate", "never firm");
+  assert.equal(priceRoof({ ...allFlat, conf: 0 }, "asphalt", cfg, OFF).kind, "none");
+  assert.match(flatSentence(p), /^This roof is flat \(12\.4 squares\)\./);
+  assert.deepEqual(splitRoof({ ...allFlat, flatSquares: 11.4 }).kind, "part_flat", "exactly 1 square of pitched roof is priced");
+  assert.equal(splitRoof({ ...allFlat, flatSquares: 99 }).flat, 12.4, "never more flat than roof");
+});
+
+test("a small flat roof is held at the minimum job", () => {
+  const p = priceRoof({ squares: 4.2, flatSquares: 2.0, pitch12: 5, facets: 2, storeys: 1, conf: 1 }, "asphalt", cfg, OFF);
+  // 2.2 × 1.10 × 610 + 2.0 × 1250 = 3,976: above the minimum
+  assert.equal(p.minJobApplied, false);
+  const tiny = priceRoof({ squares: 4.0, flatSquares: 0.5, pitch12: 5, facets: 2, storeys: 1, conf: 1 }, "asphalt", cfg, OFF);
+  assert.equal(tiny.minJobApplied, true); // 3.5 × 1.10 × 610 + 0.5 × 1250 = 2,973.50
+  assert.equal(tiny.mid, cfg.min_job);
 });
 
 test("confidence 2: an estimate range by default, never called firm", () => {
@@ -205,6 +323,68 @@ test("finds the contract's example addresses however they are typed", async () =
   }
   const r = await lookup.find("217 airdrie rd");
   assert.deepEqual(r.house.roof, { squares: 20.4, pitch12: 5, facets: 5, storeys: 1, conf: 2, planM2: 164 });
+});
+
+test("records in the old format (6 or 7 items) and the new one (8 items) all read", async () => {
+  const outline = [-50, -40, 50, -40, 50, 40, -50, 40];
+  const lookup = createRoofLookup(
+    memoryRoofs({
+      "10": [204, 50, 5, 10, 2, 164], // old: no outline, no flat part
+      "12": [204, 50, 5, 10, 2, 164, outline], // old: with outline
+      "14": [196, 80, 4, 20, 1, 95, outline, 61], // new: outline and flat part
+      "16": [196, 80, 4, 20, 1, 95, 0, 61], // new: flat part, no outline (0 holds the 7th place)
+      "18": [124, 0, 1, 20, 1, 110, 0, 120], // new: all flat
+      "20": [204, 50, 5, 10, 2, 164, outline, 0], // new: 8 items, no flat part
+      "22": [100, 50, 2, 10, 1, 80, 0, 500], // nonsense: more flat than roof
+    })
+  );
+  const roof = async (n) => (await lookup.find(`${n} Test Street Ave`)).house.roof;
+
+  assert.deepEqual(await roof(10), { squares: 20.4, pitch12: 5, facets: 5, storeys: 1, conf: 2, planM2: 164 });
+  assert.deepEqual(await roof(12), { squares: 20.4, pitch12: 5, facets: 5, storeys: 1, conf: 2, planM2: 164, outline });
+  assert.deepEqual(await roof(14), { squares: 19.6, pitch12: 8, facets: 4, storeys: 2, conf: 1, planM2: 95, outline, flatSquares: 6.1 });
+  assert.deepEqual(await roof(16), { squares: 19.6, pitch12: 8, facets: 4, storeys: 2, conf: 1, planM2: 95, flatSquares: 6.1 });
+  assert.deepEqual(await roof(18), { squares: 12.4, pitch12: 0, facets: 1, storeys: 2, conf: 1, planM2: 110, flatSquares: 12 });
+  assert.deepEqual(await roof(20), { squares: 20.4, pitch12: 5, facets: 5, storeys: 1, conf: 2, planM2: 164, outline });
+  assert.equal((await roof(22)).flatSquares, 10);
+
+  // Old-format records price exactly as they did before the flat part existed
+  const before = priceRoof({ squares: 20.4, pitch12: 5, facets: 5, storeys: 1, conf: 2 }, "asphalt", cfg, OFF);
+  for (const n of [10, 12, 20]) {
+    const p = priceRoof(await roof(n), "asphalt", cfg, OFF);
+    assert.deepEqual(p, before);
+    assert.equal(p.roofKind, "pitched");
+    assert.equal(p.rangePct, cfg.range_pct.conf2);
+    assert.equal(formatPrice(p), "$12,850 – $15,750");
+  }
+  assert.equal(priceRoof(await roof(10), "asphalt", cfg, ON).kind, "firm", "the firm-price switch still works for a clean pitched roof");
+
+  // New-format records: part flat and all flat
+  assert.equal(priceRoof(await roof(14), "asphalt", cfg, OFF).roofKind, "part_flat");
+  assert.deepEqual(priceRoof(await roof(16), "asphalt", cfg, OFF), priceRoof(await roof(14), "asphalt", cfg, OFF));
+  assert.equal(priceRoof(await roof(18), "asphalt", cfg, OFF).roofKind, "flat");
+});
+
+test("the roof data deployed in public/roofs is a readable export", async () => {
+  const meta = await readLive("meta.json");
+  assert.ok(Number.isInteger(meta.shards) && meta.shards > 0);
+  const lookup = createRoofLookup(readLive);
+  let checked = 0;
+  for (const file of ["ai", "ba", "ki", "ma", "qu"]) {
+    const streets = await readLive(`streets/${file}.json`);
+    if (!streets) continue;
+    const [display, city, key, shard] = streets[0];
+    assert.equal(shard, shardFor(key, meta.shards));
+    const numbers = Object.keys((await readLive(`h/${shard}.json`))[key]);
+    const found = await lookup.find(`${numbers[0]} ${display}, ${city}`);
+    assert.ok(found.status === "found" || found.status === "choose", `${numbers[0]} ${display} → ${found.status}`);
+    if (found.status === "found") {
+      const { roof } = found.house;
+      assert.ok(roof.squares >= 0 && (roof.flatSquares ?? 0) <= roof.squares);
+    }
+    checked++;
+  }
+  assert.ok(checked > 0, "no street file found in public/roofs");
 });
 
 test("an address that is not covered is an answer, not an error", async () => {

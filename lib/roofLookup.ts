@@ -5,7 +5,10 @@
  *
  *   meta.json            { shards, coverage, flights, ... }
  *   streets/{p}.json     [[display, city, key, shard], ...]   p = first two characters of key
- *   h/{shard}.json       { key: { NUMBER: [sq10, pitch12x10, facets, storeysx10, conf, plan_m2, outline?] } }
+ *   h/{shard}.json       { key: { NUMBER: [sq10, pitch12x10, facets, storeysx10, conf, plan_m2, outline?, flat10?] } }
+ *
+ * Records come with 6, 7 or 8 items: the outline and the flat part are optional,
+ * and the 7th item is 0 when a record has a flat part but no outline.
  *
  * This file has no imports on purpose: the same code runs in the browser, on
  * the server and under `node --test`. Reading files is injected as `fetchJson`.
@@ -38,9 +41,9 @@ export interface Street {
 }
 
 export interface Roof {
-  /** Sloped roof area in roofing squares (1 square = 100 sq ft) */
+  /** Whole roof surface in roofing squares, pitched and flat parts together (1 square = 100 sq ft) */
   squares: number;
-  /** Dominant pitch as rise per 12 of run (5 = 5/12) */
+  /** Pitch of the pitched part as rise per 12 of run (5 = 5/12) */
   pitch12: number;
   facets: number;
   /** 1, 1.5, 2 or 3 */
@@ -50,6 +53,8 @@ export interface Roof {
   planM2: number;
   /** Footprint outline in decimetres from the centroid, when exported */
   outline?: number[];
+  /** Flat part of the roof (under 10 degrees) in roofing squares; absent when the roof has none or the record predates it */
+  flatSquares?: number;
 }
 
 export interface House {
@@ -313,8 +318,10 @@ function toStreet(row: unknown): Street | null {
 
 function toRoof(row: unknown): Roof | null {
   if (!Array.isArray(row) || row.length < 6) return null;
-  const [sq10, pitch12x10, facets, storeysx10, conf, planM2, outline] = row as number[];
+  const [sq10, pitch12x10, facets, storeysx10, conf, planM2, outline, flat10] = row as number[];
   if (![sq10, pitch12x10, facets, storeysx10, conf].every((n) => typeof n === "number" && Number.isFinite(n))) return null;
+  // The flat part can never be more than the roof
+  const flat = typeof flat10 === "number" && Number.isFinite(flat10) && flat10 > 0 ? Math.min(flat10, sq10) / 10 : 0;
   return {
     squares: sq10 / 10,
     pitch12: pitch12x10 / 10,
@@ -323,6 +330,7 @@ function toRoof(row: unknown): Roof | null {
     conf: conf >= 2 ? 2 : conf >= 1 ? 1 : 0,
     planM2: Number(planM2) || 0,
     ...(Array.isArray(outline) ? { outline: outline as unknown as number[] } : {}),
+    ...(flat > 0 ? { flatSquares: flat } : {}),
   };
 }
 

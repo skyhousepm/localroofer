@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 /**
  * Replace public/roofs with a roof-data export (meta.json, streets/, h/ — see the
- * job 1 data contract). Usage:  npm run roofs:sync -- /path/to/export/roofs
+ * job 1 data contract). Usage:  npm run roofs:sync -- /path/to/export
+ * The site reads streets/{p}.json files, so give it the pipeline's export
+ * folder, not the try-it page's roofs folder (that one packs them into one file).
  */
 import { cpSync, existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -22,7 +24,10 @@ if (!Number.isInteger(meta.shards) || meta.shards < 1) {
 }
 
 rmSync(dest, { recursive: true, force: true });
-cpSync(src, dest, { recursive: true });
+// Only what the site reads: meta.json, streets/ and h/. The export's stats.json (pipeline
+// statistics) and the try-it page's packed streets.json stay out of the public folder.
+const skip = new Set([join(src, "stats.json"), join(src, "streets.json")]);
+cpSync(src, dest, { recursive: true, filter: (from) => !skip.has(from) });
 console.log(
   `public/roofs now holds ${meta.houses} houses on ${meta.streets} streets ` +
     `(${readdirSync(join(dest, "streets")).length} street files, ${readdirSync(join(dest, "h")).length} of ${meta.shards} shards). ` +

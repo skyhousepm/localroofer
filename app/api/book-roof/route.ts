@@ -5,7 +5,10 @@ import { appendRow, sheetTimestamp } from "@/lib/sheets";
 import { CAN_EMAIL_CUSTOMERS, FROM_ADDRESS } from "@/lib/email";
 import { FIRM_PRICE_ENABLED, LEAD_INBOX, PHONE_DISPLAY, PHONE_TEL } from "@/lib/site";
 import { PRICING } from "@/lib/roofPricingConfig";
-import { formatPitch, formatPrice, formatStoreys, priceRoof, type PricedRoof, type RoofInput } from "@/lib/roofPricing";
+import {
+  FLAT_MATERIAL_ID, explainPrice, formatPitch, formatPrice, formatSquares, formatStoreys, priceRoof, splitRoof,
+  type PricedRoof, type RoofInput,
+} from "@/lib/roofPricing";
 
 /**
  * Booking request from the instant roof price box (components/RoofBookingForm.tsx).
@@ -46,7 +49,9 @@ function readRoof(value: unknown): RoofInput | null {
   const storeys = num(r.storeys, 0, 10);
   const conf = num(r.conf, 0, 2);
   if (squares === null || pitch12 === null || facets === null || storeys === null || conf === null) return null;
-  return { squares, pitch12, facets, storeys, conf };
+  // The flat part is optional (older pages do not send it) and can never be more than the roof
+  const flatSquares = Math.min(num(r.flatSquares, 0, 2000) ?? 0, squares);
+  return { squares, pitch12, facets, storeys, conf, ...(flatSquares > 0 ? { flatSquares } : {}) };
 }
 
 function row(label: string, value: string, last = false): string {
@@ -146,9 +151,13 @@ export async function POST(req: NextRequest) {
     // Work the price out again here from the roof facts, so the owner's record
     // follows the pricing in force rather than whatever a browser sent.
     const roof = readRoof(body.roof);
+    const split = roof ? splitRoof(roof) : null;
+    // A roof that is all flat has no material to choose: it is priced, and recorded, as flat membrane
+    const flatOnly = split?.kind === "flat" && Boolean(PRICING.flat);
     const material = PRICING.materials.find((m) => m.id === fields.material);
-    const materialLabel = material?.label ?? "Not sure yet";
-    const priced = roof && material ? priceRoof(roof, material.id, PRICING, { firmEnabled: FIRM_PRICE_ENABLED }) : null;
+    const materialLabel = flatOnly ? PRICING.flat!.label : material?.label ?? "Not sure yet";
+    const priced =
+      roof && (material || flatOnly) ? priceRoof(roof, material?.id ?? FLAT_MATERIAL_ID, PRICING, { firmEnabled: FIRM_PRICE_ENABLED }) : null;
     const price: PricedRoof | null = kind === "booking" && priced && priced.kind !== "none" ? priced : null;
 
     if (kind === "booking" && !price) {
@@ -165,8 +174,14 @@ export async function POST(req: NextRequest) {
     const priceWords = price
       ? `${formatPrice(price)} + HST (${price.kind === "firm" ? "firm price" : "estimate"}); ${formatPrice(price, true)} with HST`
       : "No price shown — free visit requested";
+    const flatWords =
+      split?.kind === "part_flat"
+        ? ` (${formatSquares(split.pitched)} sloped + ${formatSquares(split.flat)} flat)`
+        : split?.kind === "flat"
+          ? " (all flat)"
+          : "";
     const roofWords = roof
-      ? `${roof.squares.toFixed(1)} squares, pitch ${formatPitch(roof.pitch12)}, ${formatStoreys(roof.storeys)}, ${roof.facets} roof faces`
+      ? `${roof.squares.toFixed(1)} squares${flatWords}, ${split?.kind === "flat" ? "flat roof" : `pitch ${formatPitch(roof.pitch12)}`}, ${formatStoreys(roof.storeys)}, ${roof.facets} roof faces`
       : "Not measured";
     const confWords = roof ? CONF_WORDS[roof.conf >= 2 ? 2 : roof.conf >= 1 ? 1 : 0] : "—";
     const jobWords = kind === "booking" ? "Roof replacement — booked from instant price" : "Free roof visit — asked from instant price";
@@ -199,7 +214,7 @@ export async function POST(req: NextRequest) {
                 ${row("Material", e(materialLabel))}
                 ${row("Measured roof", e(roofWords))}
                 ${row("Confidence", e(confWords))}
-                ${price ? row("How priced", e(`${price.factors.orderedSquares.toFixed(1)} ordered squares (${Math.round(price.factors.waste * 100)}% waste, ${price.shape}) × $${price.factors.perSquare}/sq × pitch ${price.factors.pitch} × storeys ${price.factors.storey} × complexity ${price.factors.complexity}${price.minJobApplied ? "; held at the minimum job price" : ""}`)) : ""}
+                ${price ? row("How priced", explainPrice(price, PRICING).map(e).join("<br>") + e(` Range ±${Math.round(price.rangePct * 100)}%.`)) : ""}
                 ${browserDiffers ? row("Check", e(`The homeowner's screen showed $${shown!.low} – $${shown!.high}; pricing has changed since their page loaded.`)) : ""}
                 ${row("From page", e(page || "—"))}
                 ${row("Submitted", e(timestamp), true)}
@@ -253,6 +268,8 @@ export async function POST(req: NextRequest) {
         price ? String(price.high) : "",
         price ? price.kind : "",
         page,
+        // Added after the columns above so older rows keep their meaning
+        split && split.flat > 0 ? formatSquares(split.flat) : "",
       ]),
     ]);
 
