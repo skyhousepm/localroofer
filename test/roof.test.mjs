@@ -11,7 +11,7 @@ import {
   noPriceReason, formatPrice, formatPitch, formatStoreys,
 } from "../lib/roofPricing.ts";
 import {
-  createRoofLookup, fnv1a, shardFor, streetKey, parseAddress, streetFilePrefixes, describeSurvey, surveyYears, surveyAgeNote,
+  createRoofLookup, fnv1a, shardFor, streetKey, parseAddress, streetFilePrefixes, describeSurvey, surveyYears, surveyAgeNote, addressIsApproximate,
 } from "../lib/roofLookup.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -479,4 +479,13 @@ test("a street name shared by two towns is never answered with the wrong town", 
   assert.equal(sure.house.address, "14 Main St, Markham");
   // A neighbourhood name inside a town we hold counts as that town
   assert.equal((await lookup.find("14 Main St, Unionville")).status, "found");
+});
+
+test("a town with approximate address points is flagged from the data file, and only that town", () => {
+  const meta = { approx_towns: ["Mississauga"] };
+  assert.equal(addressIsApproximate(meta, "Mississauga"), true);
+  assert.equal(addressIsApproximate(meta, "Toronto"), false);
+  assert.equal(addressIsApproximate(meta, ""), false);
+  assert.equal(addressIsApproximate({}, "Mississauga"), false);
+  assert.equal(addressIsApproximate(null, "Mississauga"), false);
 });

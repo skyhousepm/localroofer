@@ -30,6 +30,17 @@ export interface RoofMeta {
   note?: string;
   /** How many houses take their published size from each survey year: { "2019": 45725, "2023": 383557 } */
   houses_by_survey_year?: Record<string, number>;
+  /**
+   * Towns whose public address points are spaced along the street instead of placed on each house,
+   * so an address there can be tied to the roof next door. The file only prices such an address
+   * when the roofs on either side are the same size.
+   */
+  approx_towns?: string[];
+}
+
+/** True when the address sits in a town whose public address points are only approximate. */
+export function addressIsApproximate(meta: Pick<RoofMeta, "approx_towns"> | null | undefined, city: string): boolean {
+  return !!city && !!meta?.approx_towns?.includes(city);
 }
 
 export interface Street {

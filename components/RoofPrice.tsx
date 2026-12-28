@@ -4,7 +4,7 @@ import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type Keybo
 import { ArrowRight, Info, Loader2, MapPin, Search } from "lucide-react";
 import { track } from "@vercel/analytics";
 import {
-  createRoofLookup, describeSurvey, surveyAgeNote,
+  addressIsApproximate, createRoofLookup, describeSurvey, surveyAgeNote,
   type FetchJson, type FindResult, type House, type RoofMeta, type Street, type Suggestion,
 } from "@/lib/roofLookup";
 import {
@@ -428,6 +428,7 @@ function RoofResult({
   onReset: () => void;
 }) {
   const { roof } = house;
+  const approxAddress = addressIsApproximate(meta, house.street.city);
   const reason = noPriceReason(roof);
   const prices = useMemo(() => priceAllMaterials(roof, PRICING, { firmEnabled: FIRM_PRICE_ENABLED }), [roof]);
   const split = splitRoof(roof);
@@ -491,6 +492,16 @@ function RoofResult({
           </strong>
         </span>
       </p>
+
+      {approxAddress && roof.conf >= 1 && (
+        <p className="flex items-start gap-2 text-sm text-slate-700 leading-relaxed mb-6 -mt-3">
+          <Info className="w-4 h-4 text-trust-700 shrink-0 mt-0.5" aria-hidden />
+          <span>
+            Public address records for {house.street.city} mark houses along the street, not on each building, so this could be the roof
+            next door. We only show an estimate where the roofs on either side are the same size, and the roofer confirms which roof is yours.
+          </span>
+        </p>
+      )}
 
       {price ? (
         <>
@@ -648,7 +659,9 @@ function RoofResult({
             <p className="text-sm font-semibold text-trust-700">No online price for this roof</p>
             <p className="font-heading font-bold text-slate-900 text-xl leading-snug mt-1">This one needs a free visit</p>
             <p className="text-sm text-slate-700 leading-relaxed mt-2">
-              {reason === "low_confidence"
+              {reason === "low_confidence" && approxAddress
+                ? `Either the survey could not see this roof clearly, or public address records for ${house.street.city} do not say exactly which roof on the street is yours and the roofs next door differ in size. We would rather not show a number than show your neighbour's.`
+                : reason === "low_confidence"
                 ? "The survey could not see this roof clearly enough for us to trust the measurement — usually heavy tree cover, a roof joined to a neighbour, or work done since the flights. We would rather not show a number than show a wrong one."
                 : reason === "flat_roof"
                   ? "This roof reads as flat, and our file for it does not say how much of it is. Flat roofs are priced by the membrane, the drainage and what is under the surface, and none of that can be seen from the air."
