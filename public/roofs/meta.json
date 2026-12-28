@@ -1,1 +1,1 @@
-{"version": 1, "generated": "2026-12-27", "houses": 202, "streets": 15, "shards": 8, "coverage": "Trial: parts of Leaside, Scarborough and Willowdale in Toronto", "flights": ["GTA2015", "York_2019"], "note": "fixture from the first trial"}
+{"version":1,"generated":"2026-12-28","houses":453542,"streets":8979,"shards":512,"coverage":"City of Toronto","flights":["GTA2014","GTA2015","HALTON","York_2019"],"note":"Roof area from open LiDAR (two survey flights where available). Estimates, not site measurements."}
