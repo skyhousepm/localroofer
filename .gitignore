@@ -34,3 +34,10 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# roof pipeline outputs
+/roof-pipeline/out/
+/roof-pipeline/data/*.parquet
+/roof-pipeline/prep/raw/
+/roof-pipeline/export*/
+__pycache__/
