@@ -11,7 +11,7 @@ import {
   noPriceReason, formatPrice, formatPitch, formatStoreys,
 } from "../lib/roofPricing.ts";
 import {
-  createRoofLookup, fnv1a, shardFor, streetKey, parseAddress, streetFilePrefixes, describeSurvey, surveyYears,
+  createRoofLookup, fnv1a, shardFor, streetKey, parseAddress, streetFilePrefixes, describeSurvey, surveyYears, surveyAgeNote,
 } from "../lib/roofLookup.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -298,6 +298,16 @@ test("survey words come from the flights in meta.json", () => {
   assert.equal(describeSurvey(["GTA2015", "York_2019"]), "from public aerial survey flights in 2015 and 2019");
   assert.equal(describeSurvey(["York_2019"]), "from a public aerial survey flight in 2019");
   assert.equal(describeSurvey([]), "from public aerial survey flights");
+  const byYear = { "2014": 2, "2015": 14957, "2019": 45725, "2023": 383557 };
+  const flights = ["GTA2014", "GTA2015", "York_2019", "GTA_2023"];
+  assert.deepEqual(surveyYears(flights, byYear), [2015, 2019, 2023]);
+  assert.equal(describeSurvey(flights, byYear), "from public aerial survey flights in 2015, 2019 and 2023");
+  assert.equal(
+    surveyAgeNote(flights, byYear),
+    "The newest survey is from 2023. For some roofs an earlier one (2015 or 2019) was the clearest, so recent additions or changes may not be included."
+  );
+  assert.equal(surveyAgeNote(["York_2019"]), "The latest survey is from 2019, so additions or changes since then are not included.");
+  assert.equal(surveyAgeNote([]), "Additions or changes since the survey are not included.");
 });
 
 /* ── Lookup against the data in public/roofs ───────────────────────── */

@@ -28,6 +28,8 @@ export interface RoofMeta {
   coverage: string;
   flights: string[];
   note?: string;
+  /** How many houses take their published size from each survey year: { "2019": 45725, "2023": 383557 } */
+  houses_by_survey_year?: Record<string, number>;
 }
 
 export interface Street {
@@ -519,8 +521,17 @@ export type RoofLookup = ReturnType<typeof createRoofLookup>;
 
 /* ── Words about the survey ────────────────────────────────────────── */
 
-/** Years of the survey flights named in meta.json: ["GTA2015", "York_2019"] → [2015, 2019]. */
-export function surveyYears(flights: string[] | undefined): number[] {
+/**
+ * Years of the survey flights behind the data: ["GTA2015", "York_2019"] → [2015, 2019].
+ * When meta.json says how many houses use each year, years behind fewer than
+ * 1 in 100 houses are left out, so a flight that touched a handful of roofs is not named.
+ */
+export function surveyYears(flights: string[] | undefined, housesByYear?: Record<string, number>): number[] {
+  const counted = Object.entries(housesByYear ?? {}).filter(([year, n]) => /^(?:19|20)\d\d$/.test(year) && n > 0);
+  if (counted.length > 0) {
+    const total = counted.reduce((sum, [, n]) => sum + n, 0);
+    return counted.filter(([, n]) => n >= total / 100).map(([year]) => Number(year)).sort((a, b) => a - b);
+  }
   const years = new Set<number>();
   for (const flight of flights ?? []) {
     const m = flight.match(/(?:19|20)\d\d/);
@@ -530,9 +541,22 @@ export function surveyYears(flights: string[] | undefined): number[] {
 }
 
 /** "from public aerial survey flights in 2015 and 2019" */
-export function describeSurvey(flights: string[] | undefined): string {
-  const years = surveyYears(flights);
+export function describeSurvey(flights: string[] | undefined, housesByYear?: Record<string, number>): string {
+  const years = surveyYears(flights, housesByYear);
   if (years.length === 0) return "from public aerial survey flights";
   if (years.length === 1) return `from a public aerial survey flight in ${years[0]}`;
   return `from public aerial survey flights in ${years.slice(0, -1).join(", ")} and ${years[years.length - 1]}`;
+}
+
+/** What the newest survey means for additions built since: one honest sentence. */
+export function surveyAgeNote(flights: string[] | undefined, housesByYear?: Record<string, number>): string {
+  const years = surveyYears(flights, housesByYear);
+  if (years.length === 0) return "Additions or changes since the survey are not included.";
+  const latest = years[years.length - 1];
+  if (years.length === 1 || !housesByYear) {
+    return `The latest survey is from ${latest}, so additions or changes since then are not included.`;
+  }
+  const earlier = years.slice(0, -1);
+  const earlierWords = earlier.length === 1 ? String(earlier[0]) : `${earlier.slice(0, -1).join(", ")} or ${earlier[earlier.length - 1]}`;
+  return `The newest survey is from ${latest}. For some roofs an earlier one (${earlierWords}) was the clearest, so recent additions or changes may not be included.`;
 }

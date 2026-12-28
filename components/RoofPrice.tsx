@@ -4,7 +4,7 @@ import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type Keybo
 import { ArrowRight, Info, Loader2, MapPin, Search } from "lucide-react";
 import { track } from "@vercel/analytics";
 import {
-  createRoofLookup, describeSurvey, surveyYears,
+  createRoofLookup, describeSurvey, surveyAgeNote,
   type FetchJson, type FindResult, type House, type RoofMeta, type Street, type Suggestion,
 } from "@/lib/roofLookup";
 import {
@@ -438,8 +438,6 @@ function RoofResult({
   const chosen = prices.find((p) => p.material.id === materialId)?.price;
   const price: PricedRoof | null = !reason && chosen && chosen.kind !== "none" ? chosen : null;
 
-  const years = surveyYears(meta?.flights);
-  const latest = years[years.length - 1];
   const sqFt = `${Math.round(roof.squares * 100).toLocaleString("en-CA")} sq ft`;
   // A part-flat roof can read under 2/12 on its sloped part; "Flat" would be the wrong word for it
   const pitchWord = split.kind === "flat" ? "Flat" : split.kind === "part_flat" && roof.pitch12 < FLAT_PITCH12 ? "Low" : formatPitch(roof.pitch12);
@@ -487,11 +485,9 @@ function RoofResult({
       <p className="flex items-start gap-2 text-sm text-slate-700 leading-relaxed mb-6">
         <Info className="w-4 h-4 text-trust-700 shrink-0 mt-0.5" aria-hidden />
         <span>
-          {roof.conf >= 1 ? "Measured" : "We looked at this roof"} {describeSurvey(meta?.flights)}, using laser height data. Nobody has been on your roof.{" "}
+          {roof.conf >= 1 ? "Measured" : "We looked at this roof"} {describeSurvey(meta?.flights, meta?.houses_by_survey_year)}, using laser height data. Nobody has been on your roof.{" "}
           <strong className="font-semibold text-slate-900">
-            {latest
-              ? `The latest survey is from ${latest}, so additions or changes since then are not included.`
-              : "Additions or changes since the survey are not included."}
+            {surveyAgeNote(meta?.flights, meta?.houses_by_survey_year)}
           </strong>
         </span>
       </p>
