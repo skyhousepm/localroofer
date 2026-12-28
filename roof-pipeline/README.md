@@ -18,6 +18,7 @@ Layout (the scripts expect this folder to be the working root, called JOB1 in th
 | `pipeline/run_tiles.py` | resumable batch: `python3 run_tiles.py --measure v8 --workers 4` |
 | `pipeline/merge_export.py` | one record per building from all flights, then the public files; `--match-v2` uses the version-2 address table and prices an address only where the tie to a roof is certain enough |
 | `refresh_page.py` | rebuilds the export and the data of the try-it page |
+| `pipeline/check_address.py` | one house: `python3 check_address.py "8 Baybrook Cres, Toronto"` prints its record and draws the City of Toronto air photo beside the survey's height map, with the flat part marked |
 | `pipeline/score.py` | the accuracy check against independently measured roofs: `python3 score.py TRUTH.csv --merged out/merged_v8.parquet` |
 | `pipeline/VALIDATION.md`, `pipeline/V8.md` | what was measured about the method, and what is still unknown |
 | `CONTRACT.md` | the data format shared by pipeline and site |
