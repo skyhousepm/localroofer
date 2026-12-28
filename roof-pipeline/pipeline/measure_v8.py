@@ -46,6 +46,7 @@ fill_m2 (hidden roof added), shared (planes cut at a party line), border_pts and
 roof runs past the footprint), nb_dist (nearest other footprint, m), roof_pts, bldg_share,
 nonlast_roof, reg_dx / reg_dy / reg_q / reg_how (the slide of step 0).  Checks and numbers: V8.md.
 """
+import zlib
 import os, math, time, tempfile
 import numpy as np
 import shapely
@@ -94,6 +95,7 @@ def _disc(r):
         _DISCS[r] = (xx * xx + yy * yy) <= r * r + 1
     return _DISCS[r]
 BLDG_BIT = 1 << 20
+HEAVY_BYTES = 300e6   # tiles above this size are thinned on reading (see load_tile_points)
 
 
 # ----------------------------------------------------------------------------- points
@@ -127,9 +129,26 @@ def load_tile_points(tile, flight, strips=None, tmpdir=None, timing=None):
     try:
         nbytes = _http_get(url, tmp)
         t1 = time.time()
-        las = laspy.read(tmp, laz_backend=laspy.LazBackend.Lazrs)
-        arrs = [_pack(_las_arrays(las))]
-        del las
+        if nbytes > HEAVY_BYTES:
+            # A tile flown twice over (about 50 points per m2) needs over 10 GB decoded whole. Read it in
+            # pieces and keep a random share of the points, down to the density of an ordinary tile.
+            keep = HEAVY_BYTES * 0.85 / nbytes
+            rs = np.random.RandomState(zlib.crc32(("%s|%s" % (flight, tile)).encode()) & 0x7fffffff)
+            parts = []
+            with laspy.open(tmp, laz_backend=laspy.LazBackend.Lazrs) as rd:
+                for chunk in rd.chunk_iterator(3_000_000):
+                    a = _pack(_las_arrays(chunk))
+                    m = rs.random_sample(len(a[0])) < keep
+                    parts.append(tuple(np.ascontiguousarray(v[m]) for v in a))
+                    del a, chunk
+            arrs = [tuple(np.concatenate([q[i] for q in parts]) for i in range(7))]
+            del parts
+            if timing is not None:
+                timing["thinned_to"] = round(keep, 2)
+        else:
+            las = laspy.read(tmp, laz_backend=laspy.LazBackend.Lazrs)
+            arrs = [_pack(_las_arrays(las))]
+            del las
     finally:
         try:
             os.remove(tmp)
