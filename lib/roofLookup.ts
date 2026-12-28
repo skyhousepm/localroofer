@@ -278,6 +278,20 @@ function lastWordForms(token: string): string[] {
   return Array.from(forms);
 }
 
+/**
+ * Place names people write on their mail that sit inside a city we hold, so
+ * "12 Elm St, Etobicoke" is read as Toronto. Keys are the city in lowercase letters only.
+ */
+const CITY_ALIASES: Record<string, string[]> = {
+  toronto: ["etobicoke", "scarborough", "north york", "east york", "york"],
+  vaughan: ["woodbridge", "maple", "thornhill", "concord", "kleinburg"],
+  markham: ["unionville", "thornhill"],
+  mississauga: ["streetsville", "port credit", "meadowvale", "clarkson", "malton"],
+  haltonhills: ["georgetown", "acton"],
+  caledon: ["bolton"],
+  whitchurchstouffville: ["stouffville"],
+};
+
 function matchStreet(street: Street, tokens: string[], tail: string[]): Tier | null {
   if (tokens.length === 0) return null;
   const target = words(street.display).map(canonToken).join("");
@@ -294,6 +308,8 @@ function matchStreet(street: Street, tokens: string[], tail: string[]): Tier | n
       const extra = typed.slice(k + 1).concat(tail.map(canonToken)).join("");
       if (!extra) return 1;
       if (city && (extra.startsWith(city) || city.startsWith(extra))) return 0;
+      const aliases = (CITY_ALIASES[alnum(street.city)] ?? []).map((alias) => words(alias).map(canonToken).join(""));
+      if (aliases.some((alias) => extra.startsWith(alias))) return 0;
       return 2;
     }
   }
@@ -493,7 +509,15 @@ export function createRoofLookup(fetchJson: FetchJson, knownMeta?: RoofMeta | nu
       if (withHouse.length > 0) {
         const best = withHouse[0].hit.tier;
         const top = withHouse.filter((w) => w.hit.tier === best);
-        if (top.length === 1 && !top[0].hit.approx) return { status: "found", house: top[0].house };
+        // Many towns have a Main St. Answer outright only when the typed city matches, or when no
+        // city was typed and a single street in the whole survey has that name. A place we cannot
+        // tie to the street (tier 2) is never answered outright: the homeowner picks, seeing the city.
+        const count = (test: (tier: Tier) => boolean) => hits.filter((h) => !h.approx && test(h.tier)).length;
+        const sure =
+          best === 0 ||
+          (best === 1 && count((tier) => tier <= 1) === 1) ||
+          (best === 3 && count((tier) => tier === 3) === 1);
+        if (top.length === 1 && !top[0].hit.approx && sure) return { status: "found", house: top[0].house };
         keep({
           status: "choose",
           options: withHouse.slice(0, 6).map((w) => ({ label: w.house.address, street: w.hit.street, house: w.house, approx: w.hit.approx })),
@@ -504,6 +528,9 @@ export function createRoofLookup(fetchJson: FetchJson, knownMeta?: RoofMeta | nu
       // Street is measured, the number is not. Offer the closest numbers we do hold.
       const street = hits[0].street;
       if (hits[0].approx) continue;
+      // "Number not measured on this street" is only true when we know which street is meant
+      if (hits[0].tier === 2) continue;
+      if (hits[0].tier === 1 && hits.filter((h) => !h.approx && h.tier === 1).length > 1) continue;
       const typed = parseInt(number, 10);
       const nearby = Array.from((await housesOn(street)).values())
         .sort((a, b) => Math.abs(parseInt(a.number, 10) - typed) - Math.abs(parseInt(b.number, 10) - typed))

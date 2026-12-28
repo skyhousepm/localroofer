@@ -447,3 +447,36 @@ test("a missing or failing data file does not throw away the lookup", async () =
   await assert.rejects(flaky.find("217 Airdrie Rd"));
   assert.equal((await flaky.find("217 Airdrie Rd")).status, "found", "a failed download is retried, not cached");
 });
+
+test("a street name shared by two towns is never answered with the wrong town", async () => {
+  // Two towns with a Main St; only Puslinch holds number 12. One shard keeps the fake simple.
+  const row = [200, 60, 4, 20, 2, 150];
+  const files = {
+    "meta.json": { version: 1, generated: "2026-01-01", houses: 3, streets: 2, shards: 1, coverage: "test", flights: ["A_2019"] },
+    "streets/ma.json": [
+      ["Main St", "Puslinch", streetKey("Main St", "Puslinch"), 0],
+      ["Main St", "Markham", streetKey("Main St", "Markham"), 0],
+    ],
+    "h/0.json": {
+      [streetKey("Main St", "Puslinch")]: { "12": row, "14": row },
+      [streetKey("Main St", "Markham")]: { "14": row },
+    },
+  };
+  const lookup = createRoofLookup(async (p) => files[p] ?? null);
+
+  // A town we do not hold: no answer, and no "other houses on this street" either
+  assert.equal((await lookup.find("12 Main St, Oshawa")).status, "choose");
+  assert.equal((await lookup.find("99 Main St, Oshawa")).status, "street_not_measured");
+  // No town typed and the name is not unique: the homeowner picks, seeing the town
+  const open = await lookup.find("12 Main St");
+  assert.equal(open.status, "choose");
+  assert.equal(open.options[0].label, "12 Main St, Puslinch");
+  assert.equal((await lookup.find("14 Main St")).status, "choose");
+  assert.equal((await lookup.find("99 Main St")).status, "street_not_measured");
+  // Town typed and matching: answered outright
+  const sure = await lookup.find("14 Main St, Markham");
+  assert.equal(sure.status, "found");
+  assert.equal(sure.house.address, "14 Main St, Markham");
+  // A neighbourhood name inside a town we hold counts as that town
+  assert.equal((await lookup.find("14 Main St, Unionville")).status, "found");
+});
