@@ -4,6 +4,9 @@
   python3 merge_export.py --out DIR [--shards 256] [--outlines] [--tiles-dir JOB1/out/tiles]
                           [--addresses JOB1/data/addresses.parquet] [--coverage "City of Toronto"]
   python3 merge_export.py --out DIR --tiles-dir JOB1/out/tiles_v8 --tiles-dir JOB1/out/tiles_v8_2023
+  python3 merge_export.py --out DIR ... --match-v2 [--addresses-v2 JOB1/data/addresses_v2.parquet]
+  (--match-v2, off by default: take the address-to-building assignment of prep/match_v2.py instead of the
+   version-1 one; the roofs are not re-measured, only the addresses on them and the count per roof change)
   (--tiles-dir may be repeated or given as a comma list; each holds <flight>/<tile>.parquet; a directory
    that does not exist yet is skipped.  Default: JOB1/out/tiles)
 
@@ -506,6 +509,64 @@ def outline_of(wkb_bytes, cx, cy):
     return [int(v) for v in o]
 
 
+APPROX_INSIDE_SHARE = 0.15  # municipalities with fewer address points inside footprints than this: points are spaced along the street
+NB_SAME_PCT = 15.0          # "the roofs next door are the same size": both nearest main footprints within this percent of the tied one
+NB_ALONE_M = 35.0           # ... or no other main footprint within this distance (rural lot: nothing to confuse it with)
+MULTI_CLASSES = ("semidetached_house", "terrace", "apartments")
+
+
+def place_rules(j, conf, n, buildings_path, modes_path):
+    """How sure is it that the address belongs to the roof it is tied to?  (prep/MATCH_V2.md)
+      approximate towns (share of address points inside footprints under APPROX_INSIDE_SHARE; their points are
+      spaced along the street, so a tie can be one house off):
+          point inside the footprint                              -> as measured
+          else the two nearest main footprints are within NB_SAME_PCT of the tied one, or none within NB_ALONE_M
+                                                                  -> conf 1 at most (a range; next door is the same size)
+          else                                                    -> conf 0 "address point approximate"
+      shared roof (2+ addresses), split by address count only when
+          every address on it lies inside the footprint, or
+          the footprint is mapped as a semi, terrace or apartments and the town is not approximate
+          else                                                    -> conf 0 "addresses on this roof not certain"
+    Returns the new conf and counts."""
+    from scipy.spatial import cKDTree
+    modes = json.load(open(modes_path))["municipalities"]
+    approx_towns = sorted(c for c, v in modes.items() if v["inside_share"] < APPROX_INSIDE_SHARE)
+    B = pd.read_parquet(buildings_path, columns=["bid", "x", "y", "area_m2", "class"])
+    mainb = B[B["area_m2"] >= 60].reset_index(drop=True)
+    d, ix = cKDTree(mainb[["x", "y"]].values).query(mainb[["x", "y"]].values, k=3)
+    ar = mainb["area_m2"].values
+    nb = np.maximum(np.abs(ar[ix[:, 1]] - ar), np.abs(ar[ix[:, 2]] - ar)) / ar * 100.0
+    nb_ok = pd.Series((nb <= NB_SAME_PCT) | (d[:, 1] > NB_ALONE_M), index=mainb["bid"].values)
+    cls = B.set_index("bid")["class"]
+    del B, mainb
+    inside = j["_in"].values.astype(bool)
+    approx = j["city"].isin(approx_towns).values
+    same = j["bid"].map(nb_ok).fillna(False).values.astype(bool)
+    multi = j["bid"].map(cls).isin(MULTI_CLASSES).values
+    shared = n >= 2
+    all_in = j["n_in"].values >= n
+    before = conf.copy()
+    conf = conf.copy()
+    off_point = approx & ~inside & ~same
+    conf[off_point] = 0
+    cap = approx & ~inside & same & (conf > 1)
+    conf[cap] = 1
+    off_shared = shared & ~all_in & ~(multi & ~approx)
+    conf[off_shared] = 0
+    why = np.where(off_point, "address point approximate", np.where(off_shared, "addresses on this roof not certain", ""))
+    j["why_place"] = why
+    priced_b = before >= 1
+    by = {}
+    for c, g in pd.DataFrame(dict(city=j["city"].values, b=priced_b, a=conf >= 1, p=off_point & priced_b, s=off_shared & ~off_point & priced_b)).groupby("city"):
+        by[c] = dict(addresses=int(len(g)), priced_before=int(g["b"].sum()), priced=int(g["a"].sum()),
+                     dropped_point_approximate=int(g["p"].sum()), dropped_shared_not_certain=int(g["s"].sum()))
+    st = dict(approximate_towns=approx_towns, rule_inside_share_below=APPROX_INSIDE_SHARE, next_door_same_pct=NB_SAME_PCT, alone_m=NB_ALONE_M,
+              priced_before=int(priced_b.sum()), priced=int((conf >= 1).sum()),
+              dropped_point_approximate=int((off_point & priced_b).sum()), dropped_shared_not_certain=int((off_shared & ~off_point & priced_b).sum()),
+              capped_to_range=int(cap.sum()), by_municipality=by)
+    return conf, st
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", required=True, help="directory for meta.json, streets/, h/, stats.json")
@@ -517,6 +578,13 @@ def main():
                     help="version-7 outputs for the v8/v7 ratio in stats.json when the input is version 8 ('' = skip)")
     ap.add_argument("--addresses", default=os.path.join(JOB1, "data", "addresses.parquet"))
     ap.add_argument("--buildings", default=os.path.join(JOB1, "data", "buildings.parquet"))
+    ap.add_argument("--match-v2", action="store_true",
+                    help="use the version-2 address-to-building assignment (prep/match_v2.py): addresses come from --addresses-v2, "
+                         "the address count per roof (shared roofs, n_addr in the merged table) is recomputed from it, and stats.json "
+                         "gets an address_match block.  Off by default; roofs are not re-measured")
+    ap.add_argument("--addresses-v2", default=os.path.join(JOB1, "data", "addresses_v2.parquet"), help="address table used with --match-v2")
+    ap.add_argument("--match-modes", default=os.path.join(JOB1, "data", "match_v2_modes.json"),
+                    help="with --match-v2: share of address points inside footprints per municipality (prep/match_v2.py writes it)")
     ap.add_argument("--merged", default=os.path.join(JOB1, "out", "merged.parquet"))
     ap.add_argument("--coverage", default=None)
     ap.add_argument("--conf2-pct", type=float, default=3.0, help="two flights within this percent -> conf 2 (default 3)")
@@ -546,7 +614,21 @@ def main():
     method_version = max(vers) if vers else 7
 
     # addresses -> buildings
-    ad = pd.read_parquet(a.addresses, columns=["number", "street_disp", "city", "key", "bid"])
+    addr_path = a.addresses_v2 if a.match_v2 else a.addresses
+    ad = pd.read_parquet(addr_path, columns=["number", "street_disp", "city", "key", "bid"] + (["bid_how"] if a.match_v2 else []))
+    match_stats = None
+    if a.match_v2:          # what the version-2 assignment leaves unpublished because the roof it names was never measured
+        tied = ad["bid"].notna(); on_m = tied & ad["bid"].isin(set(m["bid"]))
+        bt_ = pd.read_parquet(a.buildings, columns=["bid", "area_m2"])
+        un = ad.loc[tied & ~on_m, ["number", "key", "bid"]].merge(bt_, on="bid", how="left")
+        hs = un["area_m2"].between(40, 600)
+        match_stats = dict(table=os.path.abspath(addr_path), address_rows=int(len(ad)), rows_tied=int(tied.sum()), rows_untied=int((~tied).sum()),
+                           rows_on_measured_roofs=int(on_m.sum()), rows_on_unmeasured_roofs=int((tied & ~on_m).sum()),
+                           unmeasured_roofs=int(un["bid"].nunique()),
+                           unmeasured_roofs_house_sized=int(un.loc[hs, "bid"].nunique()), rows_on_unmeasured_house_sized_roofs=int(hs.sum()),
+                           note="rows are address records (units included); an address on an unmeasured roof is not exported until "
+                                "run_tiles.py has measured that roof (it measures footprints of 40-600 m2 that have an address)")
+        del bt_, un
     ad = ad[ad["bid"].notna() & ad["bid"].isin(set(m["bid"]))].copy()
     ad["NUMBER"] = ad["number"].astype(str).str.strip().str.upper().str.replace(" ", "", regex=False)
     bad_num = ~ad["NUMBER"].str.match(NUM_RE.pattern)
@@ -558,8 +640,19 @@ def main():
         ci = ad.loc[~okkey, "city"].fillna("").str.lower().str.replace(r"[^a-z0-9]", "", regex=True)
         ad.loc[~okkey, "key"] = st + "|" + ci
     ad = ad[ad["key"].str.match(KEY_RE.pattern)]
+    if a.match_v2:
+        ad["_in"] = (ad["bid_how"].fillna("") == "in")
+        ad = ad.sort_values("_in", ascending=False, kind="stable")  # of one civic number's records keep one that lies inside a footprint
     ad = ad.drop_duplicates(["key", "NUMBER"], keep="first")        # units of one civic number collapse
     ad["n_here"] = ad.groupby("bid")["NUMBER"].transform("size")
+    if a.match_v2:
+        ad["n_in"] = ad.groupby("bid")["_in"].transform("sum")
+    if a.match_v2:          # the merged table's address count follows the version-2 table (the tile outputs carry the version-1 count)
+        m["n_addr_v1"] = m["n_addr"].values
+        m["n_addr"] = m["bid"].map(ad.drop_duplicates("bid").set_index("bid")["n_here"]).fillna(0).astype("int64").values
+        match_stats.update(measured_roofs=int(len(m)), measured_roofs_with_address=int((m["n_addr"] > 0).sum()),
+                           measured_roofs_without_address=int((m["n_addr"] == 0).sum()),
+                           measured_roofs_shared=int((m["n_addr"] >= 2).sum()), measured_roofs_shared_v1=int((m["n_addr_v1"] >= 2).sum()))
     j = ad.merge(m, on="bid", how="inner")
     n = j["n_here"].clip(lower=1).values.astype(float)
     shared = n >= 2
@@ -572,6 +665,9 @@ def main():
     measured = np.isfinite(sq) & (sq > 0)
     conf[~measured] = 0
     conf_old[~measured] = 0
+    place_stats = None
+    if a.match_v2:
+        conf, place_stats = place_rules(j, conf, n, a.buildings, a.match_modes)
     sq10 = np.where(measured, np.round(sq * 10), 0).astype(np.int64)
     fshare = np.nan_to_num(j["flat_share"].values.astype(float))
     has_flat = measured & (fshare >= FLAT_MIN_SHARE)
@@ -635,6 +731,8 @@ def main():
     meta = dict(version=1, generated=datetime.date.today().isoformat(), houses=int(len(j)), streets=int(len(st)), shards=int(a.shards),
                 coverage=coverage, flights=flights, note=note, flight_years=flight_years,
                 latest_survey_year=(max(flight_years) if flight_years else None), houses_by_survey_year=by_year, method_version=int(method_version))
+    if place_stats is not None:     # towns whose address points are spaced along the street: the page says so beside a result there
+        meta["approx_towns"] = [c for c in place_stats["approximate_towns"] if c in set(j["city"].values)]
     dump(meta, os.path.join(tmp, "meta.json"))
     # flat and part-flat roofs: counts, and how many addresses are priced under the old and the new rule
     cls = j["flat_class"].values
@@ -692,6 +790,9 @@ def main():
               "newest flight alone), or newest differs (the same without the ridge moving: the older flights' value). "
               "conf 0: no two flights within %g%%, not measurable, or the compared flights' flat surfaces differ by more than 25%% of the roof. "
               "flat10 (8th item) = flat surface, exported when flat_share >= 0.05." % (a.conf2_pct, a.conf1_pct, a.changed_pct, a.changed_ridge_m, a.conf1_pct))
+    if match_stats is not None:
+        stats["address_match"] = dict(version=2, **match_stats)
+        stats["address_place"] = place_stats
     open(os.path.join(tmp, "stats.json"), "w").write(json.dumps(stats, indent=1))
     old = out.rstrip("/") + ".old%d" % os.getpid()
     if os.path.exists(out):
@@ -712,6 +813,8 @@ def main():
         print("inside conf 2:", json.dumps(three["inside_conf2"]))
     if ratio:
         print("v8 / v7:", json.dumps(ratio))
+    if match_stats is not None:
+        print("address match v2:", json.dumps({k: v for k, v in match_stats.items() if k != "note"}))
     print("written to", out)
 
 
