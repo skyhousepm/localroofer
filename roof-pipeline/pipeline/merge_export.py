@@ -583,6 +583,7 @@ def main():
                          "the address count per roof (shared roofs, n_addr in the merged table) is recomputed from it, and stats.json "
                          "gets an address_match block.  Off by default; roofs are not re-measured")
     ap.add_argument("--addresses-v2", default=os.path.join(JOB1, "data", "addresses_v2.parquet"), help="address table used with --match-v2")
+    ap.add_argument("--no-photo-rules", action="store_true", help="publish without the two rules that came out of the air-photo check")
     ap.add_argument("--match-modes", default=os.path.join(JOB1, "data", "match_v2_modes.json"),
                     help="with --match-v2: share of address points inside footprints per municipality (prep/match_v2.py writes it)")
     ap.add_argument("--merged", default=os.path.join(JOB1, "out", "merged.parquet"))
@@ -668,6 +669,19 @@ def main():
     place_stats = None
     if a.match_v2:
         conf, place_stats = place_rules(j, conf, n, a.buildings, a.match_modes)
+    # Rules from the air-photo check (pipeline/VALIDATION.md, 165 random Toronto buildings traced on the city's 2024 photo).
+    #  stale survey: a building whose own flights did not agree well enough for one estimate (conf 1) and whose published
+    #    value does not rest on the 2023 flight was within 10% of the photo only 39% of the time (9 of 23 over 20% off,
+    #    mostly houses rebuilt since 2015/2019) -> no price, a visit.
+    #  flat roof: a roof that is all flat is cut at the open-map outline, which can cover only part of it -> a visit.
+    photo_stats = None
+    if not a.no_photo_rules:
+        bconf = j["conf"].values; fl = j["flight"].fillna("").astype(str).values
+        stale = (conf >= 1) & (bconf == 1) & np.array(["2023" not in x for x in fl])
+        allflat = (conf >= 1) & (j["flat_class"].fillna("").values == "flat") & ~stale
+        photo_stats = dict(priced_before=int((conf >= 1).sum()), dropped_stale_survey=int(stale.sum()), dropped_flat_roof=int(allflat.sum()))
+        conf = conf.copy(); conf[stale | allflat] = 0
+        photo_stats["priced"] = int((conf >= 1).sum())
     sq10 = np.where(measured, np.round(sq * 10), 0).astype(np.int64)
     fshare = np.nan_to_num(j["flat_share"].values.astype(float))
     has_flat = measured & (fshare >= FLAT_MIN_SHARE)
@@ -793,6 +807,8 @@ def main():
     if match_stats is not None:
         stats["address_match"] = dict(version=2, **match_stats)
         stats["address_place"] = place_stats
+    if photo_stats is not None:
+        stats["photo_rules"] = photo_stats
     open(os.path.join(tmp, "stats.json"), "w").write(json.dumps(stats, indent=1))
     old = out.rstrip("/") + ".old%d" % os.getpid()
     if os.path.exists(out):
