@@ -583,6 +583,7 @@ def main():
                          "the address count per roof (shared roofs, n_addr in the merged table) is recomputed from it, and stats.json "
                          "gets an address_match block.  Off by default; roofs are not re-measured")
     ap.add_argument("--addresses-v2", default=os.path.join(JOB1, "data", "addresses_v2.parquet"), help="address table used with --match-v2")
+    ap.add_argument("--flat-extent", default=os.path.join(JOB1, "out", "flat_extent.parquet"))
     ap.add_argument("--no-photo-rules", action="store_true", help="publish without the two rules that came out of the air-photo check")
     ap.add_argument("--match-modes", default=os.path.join(JOB1, "data", "match_v2_modes.json"),
                     help="with --match-v2: share of address points inside footprints per municipality (prep/match_v2.py writes it)")
@@ -679,7 +680,15 @@ def main():
         bconf = j["conf"].values; fl = j["flight"].fillna("").astype(str).values
         stale = (conf >= 1) & (bconf == 1) & np.array(["2023" not in x for x in fl])
         allflat = (conf >= 1) & (j["flat_class"].fillna("").values == "flat") & ~stale
-        photo_stats = dict(priced_before=int((conf >= 1).sum()), dropped_stale_survey=int(stale.sum()), dropped_flat_roof=int(allflat.sum()))
+        # flat_extent.py grew each all-flat roof over the survey points past its outline. A roof that stands alone (no
+        # neighbour's roof at the same height along its edge) and does not run on past the outline keeps its estimate.
+        flat_ok = np.zeros(len(j), bool)
+        if a.flat_extent and os.path.exists(a.flat_extent):
+            fe = pd.read_parquet(a.flat_extent).merge(j[["bid", "roof_plan_m2"]].drop_duplicates("bid"), on="bid")
+            good = fe[(~fe.hit_limit) & (fe.touch_m <= 2.0) & (fe.area_grown <= 1.10 * fe.roof_plan_m2)]
+            flat_ok = j["bid"].isin(set(good.bid)).values
+        n_flat_all = int(allflat.sum()); allflat &= ~flat_ok
+        photo_stats = dict(priced_before=int((conf >= 1).sum()), dropped_stale_survey=int(stale.sum()), dropped_flat_roof=int(allflat.sum()), flat_roofs_kept_standalone=n_flat_all - int(allflat.sum()))
         conf = conf.copy(); conf[stale | allflat] = 0
         photo_stats["priced"] = int((conf >= 1).sum())
     sq10 = np.where(measured, np.round(sq * 10), 0).astype(np.int64)
