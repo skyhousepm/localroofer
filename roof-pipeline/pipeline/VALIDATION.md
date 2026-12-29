@@ -141,3 +141,23 @@ Report per conf level: median signed error (bias), median absolute error, share 
 - Roof edge located per footprint side from the outermost roof points: noisier (3.8% median difference in roof plan area on the Leaside tile against 1.7-2.0% for counting), because porches and partial overhangs break the "one edge position per side" assumption.
 - Area of the morphologically closed point raster: 2.7-3.1% median difference, and it needs a density-dependent edge correction (2019 read 2.9% larger than 2015 without one).
 - Facet threshold: faces of at least 4 m2 and 3% of the roof agreed between flights in 44% of houses; 6 m2 and 8% in 67% (96% within one), so that is what `facets` reports.
+
+## Air-photo check of the roof outline (Toronto, 165 random buildings)
+
+`photocheck/`: 165 priced Toronto buildings drawn at random (seed 20261228, outside the tiles used while building the
+method). The roof of each was traced by hand on the City of Toronto's 2024 air photo (8 cm) by tracers who could not
+see the measurement; 24 were traced a second time by another tracer on the 2025 photo. It checks the roof's area seen
+from above and its flat parts. It does not check pitch.
+
+| group | n | median (survey / photo) | within 5% | within 10% | over 20% off |
+|---|---|---|---|---|---|
+| two tracings of the same roof (the check's own noise) | 24 | +0.9% | 62% | | |
+| stands alone, one estimate (conf 2) | 93 | +1.9% | 66% | 88% | 3 |
+| stands alone, range (conf 1) | 35 | +2.5% | 37% | 54% | 11 |
+| attached (semi or row): share by address count against the traced unit | 17 | -4.9% | | 41% | |
+
+Reading: for one-estimate houses the survey outline agrees with the photo about as well as two tracings agree with each
+other, so the check cannot show a 5% miss; it shows no large bias. The range group holds the real errors: houses
+rebuilt or extended after the newest survey flight over them (2015 or 2019 where the 2023 flight is not used), and
+flat-roofed buildings whose open-map outline covers only part of the roof. Splitting an attached roof by address
+count is often wrong by more than 10%.
