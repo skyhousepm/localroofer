@@ -6,8 +6,8 @@ import { CAN_EMAIL_CUSTOMERS, FROM_ADDRESS } from "@/lib/email";
 import { FIRM_PRICE_ENABLED, LEAD_INBOX, PHONE_DISPLAY, PHONE_TEL } from "@/lib/site";
 import { PRICING } from "@/lib/roofPricingConfig";
 import {
-  FLAT_MATERIAL_ID, explainPrice, formatPitch, formatPrice, formatSquares, formatStoreys, priceRoof, splitRoof,
-  type PricedRoof, type RoofInput,
+  FLAT_MATERIAL_ID, explainPrice, formatPitch, formatPrice, formatSquares, formatSquaresAsSqFt, formatStoreys, priceBreakdown, splitLabel, splitRoof,
+  type PricedRoof, type RoofInput, type SecondMaterialInput,
 } from "@/lib/roofPricing";
 
 /**
@@ -30,6 +30,8 @@ interface BookingBody {
   email?: unknown;
   preferredWeek?: unknown;
   material?: unknown;
+  /** Part of the sloped roof in a second material, typed by the homeowner: { materialId, sqFt } */
+  second?: unknown;
   consent?: unknown;
   address?: unknown;
   city?: unknown;
@@ -52,6 +54,14 @@ function readRoof(value: unknown): RoofInput | null {
   // The flat part is optional (older pages do not send it) and can never be more than the roof
   const flatSquares = Math.min(num(r.flatSquares, 0, 2000) ?? 0, squares);
   return { squares, pitch12, facets, storeys, conf, ...(flatSquares > 0 ? { flatSquares } : {}) };
+}
+
+/** The second material as sent by the browser; whether it fits this roof is checked by priceBreakdown. */
+function readSecond(value: unknown): SecondMaterialInput | null {
+  if (!value || typeof value !== "object") return null;
+  const s = value as Record<string, unknown>;
+  if (typeof s.materialId !== "string" || s.materialId.length > 40 || typeof s.sqFt !== "number" || !Number.isInteger(s.sqFt)) return null;
+  return { materialId: s.materialId, sqFt: s.sqFt };
 }
 
 function row(label: string, value: string, last = false): string {
@@ -155,10 +165,18 @@ export async function POST(req: NextRequest) {
     // A roof that is all flat has no material to choose: it is priced, and recorded, as flat membrane
     const flatOnly = split?.kind === "flat" && Boolean(PRICING.flat);
     const material = PRICING.materials.find((m) => m.id === fields.material);
-    const materialLabel = flatOnly ? PRICING.flat!.label : material?.label ?? "Not sure yet";
+    const mainId = material?.id ?? FLAT_MATERIAL_ID;
+    const opts = { firmEnabled: FIRM_PRICE_ENABLED };
+    // A second material that does not fit this roof is left out; the "Check" row then shows the two prices differ
+    const asked = kind === "booking" ? readSecond(body.second) : null;
+    const withSecond = roof && (material || flatOnly) && asked ? priceBreakdown(roof, mainId, PRICING, opts, asked) : null;
     const priced =
-      roof && (material || flatOnly) ? priceRoof(roof, material?.id ?? FLAT_MATERIAL_ID, PRICING, { firmEnabled: FIRM_PRICE_ENABLED }) : null;
-    const price: PricedRoof | null = kind === "booking" && priced && priced.kind !== "none" ? priced : null;
+      withSecond?.kind === "priced" ? withSecond : roof && (material || flatOnly) ? priceBreakdown(roof, mainId, PRICING, opts) : null;
+    const price: PricedRoof | null = kind === "booking" && priced?.kind === "priced" ? priced.price : null;
+    const secondMaterial = price?.second ? PRICING.materials.find((m) => m.id === price.second!.materialId) : undefined;
+    const secondWords =
+      price?.second && secondMaterial ? `${price.second.sqFt.toLocaleString("en-CA")} sq ft of ${splitLabel(secondMaterial.label).name} (area typed by the homeowner)` : "";
+    const materialLabel = (flatOnly ? PRICING.flat!.label : material?.label ?? "Not sure yet") + (secondWords ? `, plus ${secondWords}` : "");
 
     if (kind === "booking" && !price) {
       return NextResponse.json(
@@ -176,12 +194,12 @@ export async function POST(req: NextRequest) {
       : "No price shown — free visit requested";
     const flatWords =
       split?.kind === "part_flat"
-        ? ` (${formatSquares(split.pitched)} sloped + ${formatSquares(split.flat)} flat)`
+        ? ` (${formatSquaresAsSqFt(split.pitched)} sloped + ${formatSquaresAsSqFt(split.flat)} flat)`
         : split?.kind === "flat"
           ? " (all flat)"
           : "";
     const roofWords = roof
-      ? `${roof.squares.toFixed(1)} squares${flatWords}, ${split?.kind === "flat" ? "flat roof" : `pitch ${formatPitch(roof.pitch12)}`}, ${formatStoreys(roof.storeys)}, ${roof.facets} roof faces`
+      ? `${formatSquaresAsSqFt(roof.squares)}${flatWords}, ${formatSquares(roof.squares)} squares, ${split?.kind === "flat" ? "flat roof" : `pitch ${formatPitch(roof.pitch12)}`}, ${formatStoreys(roof.storeys)}, ${roof.facets} roof faces`
       : "Not measured";
     const confWords = roof ? CONF_WORDS[roof.conf >= 2 ? 2 : roof.conf >= 1 ? 1 : 0] : "—";
     const jobWords = kind === "booking" ? "Roof replacement — booked from instant price" : "Free roof visit — asked from instant price";
@@ -270,6 +288,7 @@ export async function POST(req: NextRequest) {
         page,
         // Added after the columns above so older rows keep their meaning
         split && split.flat > 0 ? formatSquares(split.flat) : "",
+        secondWords,
       ]),
     ]);
 

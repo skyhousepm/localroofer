@@ -9,6 +9,8 @@ import {
   priceRoof, priceAllMaterials, roofShape, pitchMultiplier, storeyMultiplier, complexityMultiplier,
   splitRoof, hasFlatPart, isUnsplitFlatRoof, flatSpread, rangeFor, flatSentence, explainPrice, FLAT_MATERIAL_ID,
   noPriceReason, formatPrice, formatPitch, formatStoreys,
+  priceBreakdown, breakdownOf, shareOut, secondMaterialError, secondMaterialErrorWords, maxSecondSqFt, parseSqFt, MIN_MAIN_SQFT,
+  roundSqFt, formatSqFt, formatSquaresAsSqFt, formatM2AsSqFt, formatPerSqFt, perSquareWordsToSqFt, formatLineRange,
 } from "../lib/roofPricing.ts";
 import {
   createRoofLookup, fnv1a, shardFor, streetKey, parseAddress, streetFilePrefixes, describeSurvey, surveyYears, surveyAgeNote, addressIsApproximate,
@@ -160,11 +162,11 @@ test("part flat: range at least ±20%, wider as the flat share of the price grow
 
 test("part flat: the homeowner is told in plain words, and the sum is shown", () => {
   const p = priceRoof(partFlat, "asphalt", cfg, OFF);
-  assert.equal(flatSentence(p), "Part of this roof is flat (6.1 squares). Flat sections are priced as membrane roofing and vary more, so this range is wider.");
+  assert.equal(flatSentence(p), "Part of this roof is flat (610 sq ft). Flat sections are priced as membrane roofing and vary more, so this range is wider.");
   const lines = explainPrice(p, cfg);
   assert.equal(lines.length, 2);
-  assert.match(lines[0], /^Sloped part: 13\.5 squares \+ 15% waste for a hip roof = 15\.5 squares to order × \$610 a square/);
-  assert.match(lines[1], /^Flat part: 6\.1 squares × \$1,250 a square for flat roof membrane × 1\.07 for height = \$8,160/);
+  assert.match(lines[0], /^Sloped part: 1,350 sq ft \+ 15% waste for a hip roof = 1,550 sq ft to order × \$6\.10 per sq ft for architectural asphalt shingles × 1\.08 for pitch × 1\.07 for height = \$10,940$/);
+  assert.match(lines[1], /^Flat part: 610 sq ft × \$12\.50 per sq ft for flat roof membrane × 1\.07 for height = \$8,160/);
   assert.equal(flatSentence(priceRoof(typical, "asphalt", cfg, OFF)), "");
 });
 
@@ -192,7 +194,7 @@ test("fully flat (pitched part under 1 square): flat-membrane estimate only, no 
 
   assert.equal(priceRoof({ ...allFlat, conf: 2 }, "asphalt", cfg, ON).kind, "estimate", "never firm");
   assert.equal(priceRoof({ ...allFlat, conf: 0 }, "asphalt", cfg, OFF).kind, "none");
-  assert.match(flatSentence(p), /^This roof is flat \(12\.4 squares\)\./);
+  assert.match(flatSentence(p), /^This roof is flat \(1,240 sq ft\)\./);
   assert.deepEqual(splitRoof({ ...allFlat, flatSquares: 11.4 }).kind, "part_flat", "exactly 1 square of pitched roof is priced");
   assert.equal(splitRoof({ ...allFlat, flatSquares: 99 }).flat, 12.4, "never more flat than roof");
 });
@@ -254,6 +256,158 @@ test("every material in the config prices, dearer materials cost more", () => {
   assert.ok(all.every((r) => r.price.kind === "estimate"));
   const byId = Object.fromEntries(all.map((r) => [r.material.id, r.price.mid]));
   assert.ok(byId.asphalt < byId.premium_asphalt && byId.premium_asphalt < byId.metal);
+});
+
+/* ── Square feet, the quote by part, a second material ─────────────── */
+
+test("areas are shown in square feet: nearest 10, nearest 1 under 200 sq ft", () => {
+  assert.equal(roundSqFt(1765.28), 1770);
+  assert.equal(roundSqFt(199.4), 199);
+  assert.equal(roundSqFt(200), 200);
+  assert.equal(roundSqFt(204.9), 200);
+  assert.equal(roundSqFt(-3), 0);
+  assert.equal(formatSqFt(1900), "1,900 sq ft");
+  assert.equal(formatSquaresAsSqFt(19), "1,900 sq ft");
+  assert.equal(formatSquaresAsSqFt(2.4), "240 sq ft");
+  assert.equal(formatSquaresAsSqFt(19.6 - 6.1), "1,350 sq ft");
+  assert.equal(formatM2AsSqFt(164), "1,770 sq ft"); // 164 m² × 10.7639
+  assert.equal(formatM2AsSqFt(12), "129 sq ft");
+  assert.equal(formatPerSqFt(610), "$6.10 per sq ft");
+  assert.equal(formatPerSqFt(1400), "$14.00 per sq ft");
+  assert.equal(formatPerSqFt(1250), "$12.50 per sq ft");
+  assert.equal(
+    perSquareWordsToSqFt("about $325 per square, roughly $5,000. A second layer: about $100 more per square. Priced per square foot."),
+    "about $3.25 per sq ft, roughly $5,000. A second layer: about $1.00 more per sq ft. Priced per square foot."
+  );
+  for (const line of [...cfg.could_change, ...cfg.includes].map(perSquareWordsToSqFt)) assert.doesNotMatch(line, /per square(?! f)|m²/);
+});
+
+test("no second material: the breakdown total is exactly priceRoof, for every roof and material", () => {
+  const roofs = [typical, partFlat, allFlat, { ...typical, conf: 1 }, { squares: 4.5, pitch12: 5, facets: 2, storeys: 1, conf: 2 },
+    { squares: 30, pitch12: 8, facets: 12, storeys: 2, conf: 2 }, { squares: 4.2, flatSquares: 2.0, pitch12: 5, facets: 2, storeys: 1, conf: 1 }];
+  for (const roof of roofs) {
+    for (const m of cfg.materials) {
+      for (const opts of [OFF, ON]) {
+        const old = priceRoof(roof, m.id, cfg, opts);
+        for (const second of [undefined, null]) {
+          const b = priceBreakdown(roof, m.id, cfg, opts, second);
+          assert.equal(b.kind, "priced");
+          assert.deepEqual(b.price, old);
+          assert.equal("second" in b.price, false);
+          for (const k of ["low", "mid", "high"]) assert.equal(b.lines.reduce((t, l) => t + l[k], 0), old[k], `${k} lines add up`);
+          assert.equal(b.totalSqFt, Math.round(roof.squares * 100));
+        }
+      }
+    }
+  }
+  assert.deepEqual(priceBreakdown({ ...typical, conf: 0 }, "asphalt", cfg, OFF), { kind: "none", reason: "low_confidence" });
+});
+
+test("part flat: one line per part, with its area, material and a range that adds up to the total", () => {
+  const b = priceBreakdown(partFlat, "asphalt", cfg, OFF);
+  assert.deepEqual(b.lines.map((l) => [l.part, l.label, l.materialName, l.sqFt]), [
+    ["sloped", "Sloped part", "Architectural asphalt shingles", 1350],
+    ["flat", "Flat part", "Flat roof membrane", 610],
+  ]);
+  assert.equal(b.totalSqFt, 1960);
+  const [sloped, flat] = b.lines;
+  assert.equal(sloped.low + flat.low, b.price.low);
+  assert.equal(sloped.high + flat.high, b.price.high);
+  near(sloped.mid, b.price.factors.pitchedCost, 10);
+  near(flat.mid, b.price.factors.flatCost, 10);
+  near(sloped.low, b.price.factors.pitchedCost * (1 - b.price.rangePct), 50);
+  assert.ok(b.lines.every((l) => l.low % 10 === 0 && l.high % 10 === 0 && l.low < l.mid && l.mid < l.high));
+  assert.equal(formatLineRange({ low: 9800, high: 14700 }), "$9,800 – $14,700");
+  assert.equal(formatLineRange({ low: 9800, high: 9800 }), "$9,800");
+
+  // Pitched only: one line, the total itself. All flat: one line, the membrane.
+  assert.deepEqual(priceBreakdown(typical, "asphalt", cfg, OFF).lines.map((l) => [l.label, l.sqFt, l.low, l.high]), [["Sloped roof", 2040, 12850, 15750]]);
+  assert.deepEqual(priceBreakdown(allFlat, "asphalt", cfg, OFF).lines.map((l) => [l.label, l.materialId, l.sqFt]), [["Flat roof", FLAT_MATERIAL_ID, 1240]]);
+});
+
+test("shareOut: $10 steps that always add up to the total", () => {
+  assert.deepEqual(shareOut(100, [1, 1, 1]), [40, 30, 30]);
+  assert.deepEqual(shareOut(12850, [5]), [12850]);
+  assert.deepEqual(shareOut(3500, [0, 0]), [3500, 0]);
+  for (const [total, weights] of [[19350, [10937.2, 8158.8]], [28900, [7000.01, 3000.5, 1234.56]], [50, [1, 2, 3, 4, 5, 6]]]) {
+    assert.equal(shareOut(total, weights).reduce((a, b) => a + b, 0), total);
+  }
+});
+
+test("second material on part of the sloped roof: each portion priced on its own area", () => {
+  // 300 sq ft of steel on the part-flat semi: 1,050 sq ft stays asphalt, 610 sq ft flat
+  const b = priceBreakdown(partFlat, "asphalt", cfg, OFF, { materialId: "metal", sqFt: 300 });
+  assert.equal(b.kind, "priced");
+  const k = 1.15 * 1.08 * 1.07; // hip waste × 8/12 pitch × two storeys, the same for both sloped portions
+  const main = 10.5 * 610 * k, second = 3 * 1400 * k, flat = 6.1 * 1250 * 1.07;
+  assert.deepEqual(b.lines.map((l) => [l.part, l.label, l.materialId, l.sqFt]), [
+    ["sloped", "Sloped part, main material", "asphalt", 1050],
+    ["sloped_second", "Sloped part, second material", "metal", 300],
+    ["flat", "Flat part", FLAT_MATERIAL_ID, 610],
+  ]);
+  near(b.lines[0].cost, main, 0.01);
+  near(b.lines[1].cost, second, 0.01);
+  near(b.lines[2].cost, flat, 0.01);
+  near(b.price.mid, main + second + flat, 5);
+  assert.deepEqual(b.price.second, { materialId: "metal", sqFt: 300, squares: 3, perSquare: 1400, cost: b.lines[1].cost });
+  assert.equal(b.totalSqFt, 1960);
+
+  // Same range rule as before: sloped dollars keep the confidence band, flat dollars the membrane spread
+  const w = flat / (main + second + flat);
+  near(b.price.rangePct, Math.max(0.2, 0.15 * (1 - w) + 0.32 * w), 1e-9);
+  assert.equal(b.price.low, Math.floor(((main + second + flat) * (1 - b.price.rangePct)) / 50) * 50);
+  assert.equal(b.price.high, Math.ceil(((main + second + flat) * (1 + b.price.rangePct)) / 50) * 50);
+  for (const key of ["low", "mid", "high"]) assert.equal(b.lines.reduce((t, l) => t + l[key], 0), b.price[key], `${key} lines add up`);
+
+  // Steel costs more than asphalt, so the total goes up by the difference on those 3 squares
+  const plain = priceRoof(partFlat, "asphalt", cfg, OFF);
+  near(b.price.mid - plain.mid, 3 * (1400 - 610) * k, 10);
+  assert.equal(b.price.factors.flatCost, plain.factors.flatCost);
+
+  // No flat part: two lines. Never a firm price, because the area is typed, not measured.
+  const two = priceBreakdown(typical, "asphalt", cfg, ON, { materialId: "metal", sqFt: 500 });
+  assert.equal(two.price.kind, "estimate");
+  assert.deepEqual(two.lines.map((l) => [l.label, l.sqFt]), [["Sloped roof, main material", 1540], ["Sloped roof, second material", 500]]);
+  near(two.price.mid, (15.4 * 610 + 5 * 1400) * 1.15, 5);
+  assert.equal(two.price.rangePct, 0.1);
+  assert.equal(two.lines[0].low + two.lines[1].low, two.price.low);
+
+  const words = explainPrice(b.price, cfg);
+  assert.equal(words.length, 3);
+  assert.match(words[0], /^Sloped part, main material: 1,050 sq ft \+ 15% waste for a hip roof = 1,210 sq ft to order × \$6\.10 per sq ft for architectural asphalt shingles/);
+  assert.match(words[1], /^Sloped part, second material: 300 sq ft \+ 15% waste for a hip roof = 350 sq ft to order × \$14\.00 per sq ft for steel roofing/);
+  assert.match(words[2], /^Flat part: 610 sq ft × \$12\.50 per sq ft/);
+});
+
+test("second material: the typed area is checked", () => {
+  assert.equal(MIN_MAIN_SQFT, 100);
+  assert.equal(maxSecondSqFt(partFlat), 1250); // 1,350 sq ft sloped, 100 kept for the main material
+  assert.equal(maxSecondSqFt(typical), 1940);
+  assert.equal(maxSecondSqFt(allFlat), 0);
+  const err = (roof, sqFt, materialId = "metal") => secondMaterialError(roof, "asphalt", { materialId, sqFt }, cfg);
+  assert.equal(err(partFlat, 300), null);
+  assert.equal(err(partFlat, 1), null);
+  assert.equal(err(partFlat, 1250), null);
+  assert.equal(err(partFlat, 1251), "too_large");
+  assert.equal(err(partFlat, 0), "too_small");
+  assert.equal(err(partFlat, -5), "too_small");
+  assert.equal(err(partFlat, 300.5), "not_a_whole_number");
+  assert.equal(err(partFlat, NaN), "not_a_whole_number");
+  assert.equal(err(partFlat, "300"), "not_a_whole_number");
+  assert.equal(err(partFlat, 300, "asphalt"), "same_material");
+  assert.equal(err(partFlat, 300, "thatch"), "unknown_material");
+  assert.equal(err(allFlat, 300), "no_sloped_part");
+
+  assert.deepEqual(priceBreakdown(partFlat, "asphalt", cfg, OFF, { materialId: "metal", sqFt: 5000 }), { kind: "invalid_second", error: "too_large" });
+  assert.deepEqual(priceBreakdown(partFlat, "asphalt", cfg, OFF, { materialId: "metal", sqFt: 0 }), { kind: "invalid_second", error: "too_small" });
+  assert.deepEqual(priceBreakdown(allFlat, "asphalt", cfg, OFF, { materialId: "metal", sqFt: 300 }), { kind: "invalid_second", error: "no_sloped_part" });
+  assert.deepEqual(priceBreakdown({ ...partFlat, conf: 0 }, "asphalt", cfg, OFF, { materialId: "metal", sqFt: 300 }), { kind: "none", reason: "low_confidence" });
+
+  assert.equal(parseSqFt("300"), 300);
+  assert.equal(parseSqFt(" 1,200 sq ft "), 1200);
+  assert.ok([parseSqFt(""), parseSqFt("abc"), parseSqFt("30.5"), parseSqFt("-30"), parseSqFt("3e2"), parseSqFt("1,20")].every(Number.isNaN));
+  assert.match(secondMaterialErrorWords("too_large", partFlat), /from 1 to 1,250 sq ft/);
+  assert.match(secondMaterialErrorWords("not_a_whole_number", partFlat), /whole number of square feet, from 1 to 1,250/);
 });
 
 test("words", () => {

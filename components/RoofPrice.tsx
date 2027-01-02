@@ -8,9 +8,10 @@ import {
   type FetchJson, type FindResult, type House, type RoofMeta, type Street, type Suggestion,
 } from "@/lib/roofLookup";
 import {
-  FLAT_MATERIAL_ID, FLAT_PITCH12, describePitch, explainPrice, flatSentence, formatCad, formatPitch, formatPrice, formatSquares, formatStoreys,
-  hasFlatPart, noPriceReason, priceAllMaterials, splitLabel, splitRoof,
-  type PricedRoof,
+  FLAT_MATERIAL_ID, FLAT_PITCH12, MIN_MAIN_SQFT, describePitch, explainPrice, flatSentence, formatCad, formatLineRange, formatPitch, formatPrice,
+  formatSquares, formatSquaresAsSqFt, formatStoreys, hasFlatPart, maxSecondSqFt, noPriceReason, parseSqFt, perSquareWordsToSqFt, priceAllMaterials,
+  priceBreakdown, secondMaterialErrorWords, splitLabel, splitRoof,
+  type PriceBreakdown, type PricedRoof, type SecondMaterialInput,
 } from "@/lib/roofPricing";
 import { PRICING } from "@/lib/roofPricingConfig";
 import { FIRM_PRICE_ENABLED } from "@/lib/site";
@@ -48,7 +49,10 @@ function coverageWords(meta: RoofMeta | null): string {
  * a flat part gets a wider range still, is told so in plain words, and is
  * never a firm price; a roof that is all flat shows a flat-membrane estimate
  * with no material choice; confidence 0 gets no price, only a free visit; the
- * survey year is always stated.
+ * survey year is always stated. Areas are in square feet (squares only as a
+ * small note). A roof with more than one part shows the estimate part by part.
+ * A second material on the sloped roof is the person's own figure, and the
+ * page says so: the survey cannot tell what a roof is made of.
  */
 export default function RoofPrice({
   meta,
@@ -407,7 +411,7 @@ function Fact({ label, value, unit, sub }: { label: string; value: string; unit?
       <dt className="text-xs font-semibold text-slate-600">{label}</dt>
       <dd className="mt-0.5">
         <span className="font-heading text-xl sm:text-2xl font-bold text-slate-900 tabular-nums">{value}</span>
-        {unit && <span className="text-sm text-slate-700"> {unit}</span>}
+        {unit && <span className="text-sm text-slate-700 whitespace-nowrap"> {unit}</span>}
         <span className="block text-xs text-slate-600 mt-0.5">{sub}</span>
       </dd>
     </div>
@@ -435,17 +439,42 @@ function RoofResult({
   const [materialId, setMaterialId] = useState(reason ? "unsure" : split.kind === "flat" ? FLAT_MATERIAL_ID : PRICING.materials[0].id);
   const [booking, setBooking] = useState(false);
   const groupName = useId();
+  const secondUid = useId();
+
+  // A second material on part of the sloped roof: the person's own figure, never measured.
+  // Starts on the last material in the list that is not the main one (steel, with today's list).
+  const [secondOn, setSecondOn] = useState(false);
+  const [secondId, setSecondId] = useState(() => PRICING.materials.filter((m) => m.id !== PRICING.materials[0].id).at(-1)?.id ?? "");
+  const [secondText, setSecondText] = useState("");
+  const maxSecond = reason || split.kind === "flat" || PRICING.materials.length < 2 ? 0 : maxSecondSqFt(roof);
+
+  // Picking the second material as the main one swaps the two, so they are never the same
+  function chooseMaterial(id: string) {
+    if (id === secondId) setSecondId(materialId);
+    setMaterialId(id);
+  }
 
   const chosen = prices.find((p) => p.material.id === materialId)?.price;
-  const price: PricedRoof | null = !reason && chosen && chosen.kind !== "none" ? chosen : null;
+  const opts = { firmEnabled: FIRM_PRICE_ENABLED };
+  const asked: SecondMaterialInput | null =
+    secondOn && maxSecond >= 1 && secondText.trim() !== "" ? { materialId: secondId, sqFt: parseSqFt(secondText) } : null;
+  const priced = !reason && chosen && chosen.kind !== "none" ? priceBreakdown(roof, materialId, PRICING, opts, asked) : null;
+  const secondError = priced?.kind === "invalid_second" ? secondMaterialErrorWords(priced.error, roof) : "";
+  // An entry that is refused changes nothing: the estimate stays the one without a second material
+  const plain = priced?.kind === "invalid_second" ? priceBreakdown(roof, materialId, PRICING, opts) : priced;
+  const quote: PriceBreakdown | null = plain?.kind === "priced" ? plain : null;
+  const price: PricedRoof | null = quote ? quote.price : null;
+  const second: SecondMaterialInput | null = price?.second ? { materialId: price.second.materialId, sqFt: price.second.sqFt } : null;
 
-  const sqFt = `${Math.round(roof.squares * 100).toLocaleString("en-CA")} sq ft`;
+  const sqFt = formatSquaresAsSqFt(roof.squares);
+  const wholeNumber = (n: number) => n.toLocaleString("en-CA");
   // A part-flat roof can read under 2/12 on its sloped part; "Flat" would be the wrong word for it
   const pitchWord = split.kind === "flat" ? "Flat" : split.kind === "part_flat" && roof.pitch12 < FLAT_PITCH12 ? "Low" : formatPitch(roof.pitch12);
   const flatNote = price ? flatSentence(price) : "";
   const flatNoteCut = flatNote.indexOf(". ") + 1;
-  const main = PRICING.could_change.slice(0, 5);
-  const more = PRICING.could_change.slice(5);
+  const couldChange = PRICING.could_change.map(perSquareWordsToSqFt);
+  const main = couldChange.slice(0, 5);
+  const more = couldChange.slice(5);
 
   return (
     <div className="mt-6 pt-6 border-t border-slate-200">
@@ -464,9 +493,9 @@ function RoofResult({
         <dl className="grid grid-cols-3 gap-2 sm:gap-3 mb-4">
           <Fact
             label={split.kind === "part_flat" ? "Whole roof" : "Roof size"}
-            value={formatSquares(roof.squares)}
-            unit="squares"
-            sub={split.kind === "part_flat" ? `${sqFt}, sloped and flat` : split.kind === "flat" ? `${sqFt} of flat roof` : `${sqFt} of roof`}
+            value={sqFt.replace(" sq ft", "")}
+            unit="sq ft"
+            sub={`${formatSquares(roof.squares)} squares${split.kind === "part_flat" ? ", sloped and flat" : split.kind === "flat" ? " of flat roof" : " of roof"}`}
           />
           <Fact
             label={split.kind === "part_flat" ? "Pitch, sloped part" : "Pitch"}
@@ -476,10 +505,11 @@ function RoofResult({
           <Fact label="Building" value={formatStoreys(roof.storeys).split(" ")[0]} unit={formatStoreys(roof.storeys).split(" ")[1]} sub={`${roof.facets} roof faces`} />
           {split.kind === "part_flat" && (
             <div className="col-span-3 grid grid-cols-2 gap-2 sm:gap-3">
-              <Fact label="Sloped part" value={formatSquares(split.pitched)} unit="squares" sub="priced in the material you pick" />
-              <Fact label="Flat part" value={formatSquares(split.flat)} unit="squares" sub="priced as flat membrane" />
+              <Fact label="Sloped part" value={formatSquaresAsSqFt(split.pitched).replace(" sq ft", "")} unit="sq ft" sub="priced in the material you pick" />
+              <Fact label="Flat part" value={formatSquaresAsSqFt(split.flat).replace(" sq ft", "")} unit="sq ft" sub="priced as flat membrane" />
             </div>
           )}
+          <p className="col-span-3 text-xs text-slate-600">Areas are in square feet. 1 roofing square = 100 sq ft.</p>
         </dl>
       )}
 
@@ -536,7 +566,7 @@ function RoofResult({
                       name={groupName}
                       value={material.id}
                       checked={on}
-                      onChange={() => setMaterialId(material.id)}
+                      onChange={() => chooseMaterial(material.id)}
                       className="w-5 h-5 shrink-0 accent-trust-700 focus:outline-none"
                     />
                     <span className="min-w-0 flex-1 sm:flex sm:items-center sm:justify-between sm:gap-4">
@@ -551,6 +581,70 @@ function RoofResult({
               })}
             </div>
           </fieldset>
+          )}
+
+          {/* A second material on part of the sloped roof — typed by the person, since the survey cannot see materials */}
+          {maxSecond >= 1 && (
+            <div className="mb-5 -mt-1">
+              <label className="flex items-start gap-3 text-sm font-semibold text-slate-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={secondOn}
+                  onChange={(e) => setSecondOn(e.target.checked)}
+                  className="mt-0.5 w-5 h-5 shrink-0 rounded border-slate-400 accent-trust-700"
+                />
+                Part of the sloped roof in a different material?
+              </label>
+              {secondOn && (
+                <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3.5">
+                  <p className="text-sm text-slate-700 leading-relaxed mb-3">
+                    The laser survey measures the shape of a roof, not what it is made of, so the second material and its area are your own figures.
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label htmlFor={`${secondUid}-material`} className="block text-sm font-medium text-slate-700 mb-1.5">Second material</label>
+                      <select
+                        id={`${secondUid}-material`}
+                        value={secondId}
+                        onChange={(e) => setSecondId(e.target.value)}
+                        className="w-full px-3.5 py-3 rounded-lg border border-slate-400 bg-white text-slate-900 text-base focus:outline-none focus:ring-2 focus:ring-trust-600 focus:border-transparent"
+                      >
+                        {PRICING.materials.filter((m) => m.id !== materialId).map((m) => (
+                          <option key={m.id} value={m.id}>{splitLabel(m.label).name}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor={`${secondUid}-area`} className="block text-sm font-medium text-slate-700 mb-1.5">Its area, in sq ft</label>
+                      <input
+                        id={`${secondUid}-area`}
+                        type="text"
+                        inputMode="numeric"
+                        autoComplete="off"
+                        maxLength={12}
+                        placeholder="For example 300"
+                        value={secondText}
+                        onChange={(e) => setSecondText(e.target.value)}
+                        aria-invalid={secondError ? true : undefined}
+                        aria-describedby={`${secondUid}-hint`}
+                        className={`w-full px-3.5 py-3 rounded-lg border bg-white text-slate-900 text-base tabular-nums placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-trust-600 focus:border-transparent ${
+                          secondError ? "border-red-600" : "border-slate-400"
+                        }`}
+                      />
+                    </div>
+                  </div>
+                  <p id={`${secondUid}-hint`} className="text-xs text-slate-600 leading-relaxed mt-2">
+                    A whole number from 1 to {wholeNumber(maxSecond)} sq ft. The sloped {split.kind === "part_flat" ? "part" : "roof"} measures{" "}
+                    {formatSquaresAsSqFt(split.pitched)}, and the main material keeps at least {MIN_MAIN_SQFT} sq ft of it.
+                  </p>
+                  {secondError && (
+                    <p role="alert" className="text-sm text-red-800 bg-red-50 border border-red-200 rounded-lg px-3 py-2 mt-2 leading-relaxed">
+                      {secondError} The estimate below has no second material in it.
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
           )}
 
           {/* Price */}
@@ -571,6 +665,36 @@ function RoofResult({
             <p className="text-sm text-slate-700 tabular-nums mt-1">
               {formatPrice(price, true)} with {Math.round(price.hstRate * 100)}% HST
             </p>
+            {/* The estimate part by part: each line is its share of the total, and the lines add up to it */}
+            {quote && quote.lines.length > 1 && (
+              <div className="mt-3 pt-3 border-t border-slate-200">
+                <table className="w-full text-sm">
+                  <caption className="text-left font-semibold text-slate-900 mb-1">
+                    Estimate by part <span className="font-normal text-slate-600">· before HST</span>
+                  </caption>
+                  <tbody>
+                    {quote.lines.map((line) => (
+                      <tr key={line.part} className="border-b border-slate-200 align-top">
+                        <th scope="row" className="text-left font-normal py-2 pr-3">
+                          <span className="block font-semibold text-slate-900 leading-snug">{line.label}</span>
+                          <span className="block text-slate-700 leading-snug">
+                            {line.materialName} · <span className="tabular-nums whitespace-nowrap">{wholeNumber(line.sqFt)} sq ft</span>
+                          </span>
+                        </th>
+                        <td className="py-2 text-right font-semibold text-slate-900 tabular-nums whitespace-nowrap">{formatLineRange(line)}</td>
+                      </tr>
+                    ))}
+                    <tr className="align-top">
+                      <th scope="row" className="text-left font-normal pt-2 pr-3">
+                        <span className="block font-bold text-slate-900 leading-snug">Total</span>
+                        <span className="block text-slate-700 leading-snug tabular-nums">{wholeNumber(quote.totalSqFt)} sq ft</span>
+                      </th>
+                      <td className="pt-2 text-right font-bold text-slate-900 tabular-nums whitespace-nowrap">{formatPrice(price)}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            )}
             <p className="text-sm text-slate-700 leading-relaxed mt-3 pt-3 border-t border-slate-200">
               {price.kind === "firm"
                 ? "This is a firm price for the work listed under “What the price includes”. Only the items listed below can change it, and only if you agree in writing first."
@@ -579,9 +703,10 @@ function RoofResult({
                 : price.conf === 2
                   ? "This is an estimate, not a firm price. Two separate survey flights agree on the size of this roof. A roofer confirms the final price with you before any work is booked."
                   : "This is an estimate, not a firm price. The range is wider because this roof was harder to measure from the air — for example trees over the roof, a roof joined to a neighbour, or only one clear survey flight. A roofer confirms the size and the final price with you before any work is booked."}
+              {price.second && " The area in the second material is the figure you typed, not a measurement, and the roofer checks it on the roof."}
               {price.minJobApplied && ` Small roofs are priced at the minimum job of ${formatCad(PRICING.min_job)}.`}
             </p>
-            {price.roofKind !== "pitched" && (
+            {(price.roofKind !== "pitched" || price.second) && (
               <div className="text-sm text-slate-700 leading-relaxed mt-3 pt-3 border-t border-slate-200">
                 <p className="font-semibold text-slate-900 mb-1">How it adds up</p>
                 <ul className="space-y-1">
@@ -600,7 +725,8 @@ function RoofResult({
               house={house}
               price={price}
               materialId={materialId}
-              onMaterialChange={setMaterialId}
+              onMaterialChange={chooseMaterial}
+              second={second}
               page={page}
               startedAt={startedAt}
               onCancel={() => setBooking(false)}
@@ -637,14 +763,14 @@ function RoofResult({
               <summary className="cursor-pointer font-semibold text-trust-700 py-1.5">What the price includes</summary>
               {price.roofKind !== "flat" && (
                 <ul className="list-disc pl-5 space-y-1.5 text-slate-700 leading-relaxed mt-1">
-                  {PRICING.includes.map((item) => (
+                  {PRICING.includes.map(perSquareWordsToSqFt).map((item) => (
                     <li key={item}>{item}</li>
                   ))}
                 </ul>
               )}
               {price.roofKind !== "pitched" && (
                 <p className="text-slate-700 leading-relaxed mt-2">
-                  {price.roofKind === "part_flat" ? "The list above is for the sloped part. The flat part is" : "A flat roof is"} priced per square, installed, for a new
+                  {price.roofKind === "part_flat" ? "The list above is for the sloped part. The flat part is" : "A flat roof is"} priced per square foot, installed, for a new
                   membrane (two-ply modified bitumen, EPDM or TPO), from published Ontario price guides. A roofer confirms the membrane and
                   what is included before any work is booked. HST is not included.
                 </p>

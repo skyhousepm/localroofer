@@ -4,7 +4,7 @@ import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "rea
 import { AlertCircle, CheckCircle, Loader2 } from "lucide-react";
 import { track } from "@vercel/analytics";
 import type { House } from "@/lib/roofLookup";
-import { FLAT_MATERIAL_ID, formatPrice, splitLabel, type PricedRoof } from "@/lib/roofPricing";
+import { FLAT_MATERIAL_ID, formatPrice, splitLabel, type PricedRoof, type SecondMaterialInput } from "@/lib/roofPricing";
 import { PRICING } from "@/lib/roofPricingConfig";
 import { PHONE_DISPLAY, PHONE_TEL } from "@/lib/site";
 import { ctaButton } from "@/lib/ui";
@@ -44,6 +44,7 @@ export default function RoofBookingForm({
   price,
   materialId,
   onMaterialChange,
+  second = null,
   page,
   startedAt,
   onCancel,
@@ -53,6 +54,8 @@ export default function RoofBookingForm({
   price: PricedRoof | null;
   materialId: string;
   onMaterialChange: (id: string) => void;
+  /** Part of the sloped roof in a second material, as the person typed it; already in the price shown */
+  second?: SecondMaterialInput | null;
   page: string;
   /** When the address box first appeared — the API rejects submissions faster than a person could type */
   startedAt: number;
@@ -108,6 +111,7 @@ export default function RoofBookingForm({
           kind: mode,
           ...fields,
           material: materialId,
+          second: mode === "booking" ? second : null,
           consent,
           address: house.address,
           city: house.street.city,
@@ -220,7 +224,7 @@ export default function RoofBookingForm({
           </div>
           <div>
             <label htmlFor={id("material")} className={labelCls}>
-              {price?.roofKind === "part_flat" ? "Material for the sloped part" : "Roofing material"}
+              {mode === "booking" && second ? "Main material" : price?.roofKind === "part_flat" ? "Material for the sloped part" : "Roofing material"}
             </label>
             {flatOnly ? (
               <select id={id("material")} name="material" value={FLAT_MATERIAL_ID} disabled className={fieldCls}>
@@ -236,6 +240,12 @@ export default function RoofBookingForm({
             )}
           </div>
         </div>
+        {mode === "booking" && second && (
+          <p className="text-sm text-slate-700 leading-relaxed -mt-1">
+            Plus {second.sqFt.toLocaleString("en-CA")} sq ft of the sloped roof in{" "}
+            {splitLabel(PRICING.materials.find((m) => m.id === second.materialId)?.label ?? "a second material").name.toLowerCase()}, as you entered above.
+          </p>
+        )}
         <p className="text-xs text-slate-600 leading-relaxed -mt-1">
           The week is a request, not a confirmed date. Shingle work needs dry weather above about 5°C.
         </p>
