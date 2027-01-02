@@ -88,6 +88,26 @@ export interface House {
   postal?: string;
   /** Community inside the town ("Scarborough"), when the data names one */
   community?: string;
+  /** Centre of the building footprint, [easting, northing] in metres, UTM 17N (EPSG:2958); exported for Toronto, for the air photo */
+  at?: [number, number];
+}
+
+/** City of Toronto air photo service (open data), newest flight. */
+export const TORONTO_PHOTO = { year: 2025, url: "https://gis.toronto.ca/arcgis/rest/services/basemap/cot_ortho_2025_color_8cm/MapServer/export" };
+
+/**
+ * The air photo around a house: a square of `half` metres each way from the footprint centre,
+ * sized so the whole outline fits with room around it. Null when the house has no position.
+ */
+export function airPhoto(house: House, px = 640): { src: string; half: number; year: number } | null {
+  if (!house.at) return null;
+  const o = house.roof.outline ?? [];
+  let reach = Math.sqrt(Math.max(house.roof.planM2, 40)) * 0.75;
+  for (let i = 0; i + 1 < o.length; i += 2) reach = Math.max(reach, Math.abs(o[i]) / 10, Math.abs(o[i + 1]) / 10);
+  const half = Math.min(60, Math.max(14, Math.ceil(reach * 1.5)));
+  const [x, y] = house.at;
+  const q = `bbox=${x - half},${y - half},${x + half},${y + half}&bboxSR=2958&imageSR=2958&size=${px},${px}&format=jpg&f=image`;
+  return { src: `${TORONTO_PHOTO.url}?${q}`, half, year: TORONTO_PHOTO.year };
 }
 
 export interface Suggestion {
@@ -394,9 +414,15 @@ function toStreet(row: unknown): Street | null {
 }
 
 /** The string that may end a record: "M1P4M5", "M1P4M5|Scarborough", "M1P4M5|" (no community) or "|Community". */
-function toPlace(row: unknown, places: Record<string, string> | undefined): { postal: string; community: string } {
-  const last = Array.isArray(row) ? row[row.length - 1] : null;
-  if (typeof last !== "string") return { postal: "", community: "" };
+function toPlace(row: unknown, places: Record<string, string> | undefined): { postal: string; community: string; at?: [number, number] } {
+  const whole = Array.isArray(row) ? row[row.length - 1] : null;
+  if (typeof whole !== "string") return { postal: "", community: "" };
+  // "...@X,Y": the footprint centre, metres east of 500000 and north of 4700000 in UTM 17N (EPSG:2958)
+  const cut = whole.lastIndexOf("@");
+  const xy = cut < 0 ? [] : whole.slice(cut + 1).split(",").map(Number);
+  const at = xy.length === 2 && xy.every(Number.isFinite) ? ([xy[0] + 500000, xy[1] + 4700000] as [number, number]) : undefined;
+  const last = cut < 0 ? whole : whole.slice(0, cut);
+  if (at) return { ...toPlace([last], places), at };
   const bar = last.indexOf("|");
   const postal = (bar < 0 ? last : last.slice(0, bar)).toUpperCase();
   const community = bar < 0 ? places?.[postal.slice(0, 3)] ?? "" : last.slice(bar + 1);
@@ -493,7 +519,7 @@ export function createRoofLookup(fetchJson: FetchJson, knownMeta?: RoofMeta | nu
       const roof = toRoof(row);
       if (!roof) continue;
       const n = number.toUpperCase().replace(/~\d+$/, "");
-      const { postal, community } = toPlace(row, m?.places);
+      const { postal, community, at } = toPlace(row, m?.places);
       const house: House = {
         number: n,
         street,
@@ -501,6 +527,7 @@ export function createRoofLookup(fetchJson: FetchJson, knownMeta?: RoofMeta | nu
         roof,
         ...(postal ? { postal } : {}),
         ...(community ? { community } : {}),
+        ...(at ? { at } : {}),
       };
       const list = out.get(n);
       if (list) list.push(house);

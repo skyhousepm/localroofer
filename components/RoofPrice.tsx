@@ -6,6 +6,7 @@ import { track } from "@vercel/analytics";
 import {
   addressIsApproximate, createRoofLookup, describeSurvey, surveyAgeNote,
   type FetchJson, type FindResult, type House, type RoofMeta, type Street, type Suggestion,
+  airPhoto,
 } from "@/lib/roofLookup";
 import {
   FLAT_MATERIAL_ID, FLAT_PITCH12, MIN_MAIN_SQFT, describePitch, explainPrice, flatSentence, formatCad, formatLineRange, formatPitch, formatPrice,
@@ -508,6 +509,8 @@ function RoofResult({
         </button>
       </div>
 
+      <RoofPhoto house={house} />
+
       {/* Measurements — hidden when the survey could not see the roof well enough to trust them */}
       {roof.conf >= 1 && (
         <dl className="grid grid-cols-3 gap-2 sm:gap-3 mb-4">
@@ -839,5 +842,43 @@ function RoofResult({
         </>
       )}
     </div>
+  );
+}
+
+/** The city's air photo of the house with the map outline drawn on it. Toronto only: the photo is the City of Toronto's. */
+function RoofPhoto({ house }: { house: House }) {
+  const photo = useMemo(() => airPhoto(house), [house]);
+  const [failed, setFailed] = useState(false);
+  if (!photo || failed) return null;
+  const o = house.roof.outline ?? [];
+  const pts: string[] = [];
+  for (let i = 0; i + 1 < o.length; i += 2) pts.push(`${o[i] / 10},${-o[i + 1] / 10}`);
+  const h = photo.half;
+  return (
+    <figure className="mb-5">
+      <div className="relative aspect-square w-full max-w-md overflow-hidden rounded-xl border border-slate-200 bg-slate-100">
+        {/* eslint-disable-next-line @next/next/no-img-element -- served by the City of Toronto, one picture per address */}
+        <img
+          src={photo.src}
+          alt={`Air photo of ${house.address}, seen from above`}
+          width={640}
+          height={640}
+          loading="lazy"
+          referrerPolicy="no-referrer"
+          onError={() => setFailed(true)}
+          className="absolute inset-0 h-full w-full object-cover"
+        />
+        {pts.length >= 3 && (
+          <svg viewBox={`${-h} ${-h} ${2 * h} ${2 * h}`} className="absolute inset-0 h-full w-full" aria-hidden="true">
+            <polygon points={pts.join(" ")} fill="none" stroke="#0f172a" strokeWidth={h / 45} strokeLinejoin="round" opacity={0.55} />
+            <polygon points={pts.join(" ")} fill="none" stroke="#ffffff" strokeWidth={h / 90} strokeLinejoin="round" />
+          </svg>
+        )}
+      </div>
+      <figcaption className="mt-2 text-xs text-slate-500 max-w-md">
+        City of Toronto air photo, {photo.year}, north up. The white line is this building on the open map. Check it is your house: if the
+        line is on a different roof, tell the roofer before you rely on the number.
+      </figcaption>
+    </figure>
   );
 }

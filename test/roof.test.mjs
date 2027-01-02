@@ -773,3 +773,12 @@ test("suggestions show both places, and the communities of a street name that ex
   // no "10~2" leaks out as a house number
   assert.ok((await lookup.suggest("1 Allen")).every((s) => !s.label.includes("~")));
 });
+
+test("a record ending in @X,Y gives the house a position and an air photo", async () => {
+  const L = await import("../lib/roofLookup.ts");
+  const house = { number: "17", street: { key: "k", display: "Cora Cres", city: "Toronto" }, address: "17 Cora Cres", roof: { squares: 19.9, pitch12: 4.8, facets: 5, storeys: 1, conf: 2, planM2: 163, outline: [74, 40, -90, 2, 70, -41] }, at: [640139, 4847482] };
+  const p = L.airPhoto(house);
+  assert.ok(p.src.startsWith("https://gis.toronto.ca/") && p.src.includes("bboxSR=2958"));
+  assert.ok(p.half >= 14 && p.half <= 60);
+  assert.equal(L.airPhoto({ ...house, at: undefined }), null);
+});

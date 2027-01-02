@@ -572,6 +572,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", required=True, help="directory for meta.json, streets/, h/, stats.json")
     ap.add_argument("--shards", type=int, default=256)
+    ap.add_argument("--photo-city", default="", help="houses of this town also get the outline and the footprint centre, for the air photo")
     ap.add_argument("--outlines", action="store_true", help="add the footprint outline as 7th item")
     ap.add_argument("--tiles-dir", action="append", default=None,
                     help="directory of <flight>/<tile>.parquet; repeat it or give a comma list to merge several (default JOB1/out/tiles)")
@@ -738,14 +739,21 @@ def main():
     j["conf_pub"] = conf; j["sq10"] = sq10; j["flat10"] = flat10; j["conf_pub_old"] = conf_old
     j["shard"] = [fnv1a(k) % a.shards for k in j["key"].values]
 
-    outl = {}
-    if a.outlines:
+    # --photo-city TOWN: houses of that town also carry the outline and the footprint centre (UTM 17N, EPSG:2958), so the
+    # site can show the town's own air photo with the outline on it. The centre is written after the postal string: "...@X,Y"
+    # with X = easting - 500000 and Y = northing - 4700000, whole metres.
+    outl = {}; pos = {}
+    photo = (j["city"].fillna("").astype(str).str.lower() == a.photo_city.lower()).values if a.photo_city else np.zeros(len(j), bool)
+    if a.outlines or photo.any():
         import pyarrow.parquet as pq, pyarrow.compute as pc, pyarrow as pa
-        want = pa.array(sorted(set(j["bid"])), type=pa.large_string())
-        bt = pq.read_table(a.buildings, columns=["bid", "wkb", "x", "y"], filters=[("bid", "in", set(j["bid"]))]).to_pandas()
+        wantb = set(j["bid"]) if a.outlines else set(j["bid"].values[photo])
+        bt = pq.read_table(a.buildings, columns=["bid", "wkb", "x", "y"], filters=[("bid", "in", wantb)]).to_pandas()
+        pb = set(j["bid"].values[photo])
         for bid, w, cx, cy in zip(bt["bid"], bt["wkb"], bt["x"], bt["y"]):
             try:
                 outl[bid] = outline_of(w, cx, cy)
+                if bid in pb:
+                    pos[bid] = "@%d,%d" % (round(cx - 500000), round(cy - 4700000))
             except Exception:
                 pass
 
@@ -804,13 +812,15 @@ def main():
     plc = j["_place"].values
     for i in range(len(j)):
         rec = [int(sq10[i]), int(p10[i]), int(fac[i]), int(st10[i]), int(conf[i]), int(plan_i[i])]
-        o = outl.get(bids[i]) if a.outlines else None
+        o = outl.get(bids[i]) if (a.outlines or photo[i]) else None
         if flat10[i] > 0:
             rec.append(o or 0)                              # 7th slot must exist before the 8th
             rec.append(int(flat10[i]))
         elif o:
             rec.append(o)
-        if tails[i]:
+        if photo[i] and bids[i] in pos:
+            rec.append(tails[i] + pos[bids[i]])
+        elif tails[i]:
             rec.append(tails[i])                            # always last, always a string
         shards[sh[i]].setdefault(keys[i], {})[nums[i] if plc[i] == 0 else "%s~%d" % (nums[i], plc[i] + 1)] = rec
     for s in range(a.shards):
