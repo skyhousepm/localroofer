@@ -28,7 +28,7 @@ const fetchRoofJson: FetchJson = async (path) => {
 type View =
   | { type: "idle" }
   | { type: "house"; house: House }
-  | { type: "choose"; options: Suggestion[] }
+  | { type: "choose"; options: Suggestion[]; reason?: "places" | "postal"; postal?: string }
   | { type: "no_number"; street: Street }
   | { type: "number_missing"; street: Street; number: string; nearby: House[] }
   | { type: "not_covered" }
@@ -143,7 +143,7 @@ export default function RoofPrice({
       case "found":
         return showHouse(result.house);
       case "choose":
-        return setView({ type: "choose", options: result.options });
+        return setView({ type: "choose", options: result.options, reason: result.reason, postal: result.postal });
       case "no_number": {
         const street = result.street;
         setQuery(`${street.display}${street.city ? `, ${street.city}` : ""}`);
@@ -291,6 +291,7 @@ export default function RoofPrice({
                 <MapPin className="w-4 h-4 text-trust-700 shrink-0" aria-hidden />
                 <span className="min-w-0">
                   <span className="block truncate font-medium">{s.label}</span>
+                  {!s.house && s.note && <span className="block text-xs text-slate-600">{s.note}</span>}
                   {!s.house && <span className="block text-xs text-slate-600">Street measured — add your house number</span>}
                   {s.house && s.approx && <span className="block text-xs text-slate-600">Closest street we have measured</span>}
                 </span>
@@ -325,13 +326,27 @@ export default function RoofPrice({
         )}
 
         {view.type === "choose" && (
-          <Panel title="Which address is yours?">
+          <Panel
+            title={
+              view.reason === "postal"
+                ? `We did not find this address with postal code ${view.postal}`
+                : view.reason === "places"
+                  ? "This address is in two places. Which one is yours?"
+                  : "Which address is yours?"
+            }
+          >
+            {view.reason === "postal" && (
+              <p className="text-sm text-slate-700 mb-3">
+                {view.options.length === 1 ? "This is the house we have at that number. Is it yours?" : "These are the houses we have at that number. Is one of them yours?"}
+              </p>
+            )}
+            {view.reason === "places" && <p className="text-sm text-slate-700 mb-3">Check the postal code to pick the right one.</p>}
             <ul className="grid gap-2">
               {view.options.map((o) => (
                 <li key={o.label}>
                   <button type="button" onClick={() => pick(o)} className={`${outlineButton} w-full justify-start text-left cursor-pointer`}>
                     <MapPin className="w-4 h-4 shrink-0" aria-hidden />
-                    {o.label}
+                    {keepPostal(o.label)}
                   </button>
                 </li>
               ))}
@@ -392,6 +407,11 @@ export default function RoofPrice({
       </div>
     </div>
   );
+}
+
+/** Keeps the postal code at the end of an address on one line. */
+function keepPostal(address: string): string {
+  return address.replace(/([A-Z]\d[A-Z]) (\d[A-Z]\d)$/, "$1\u00a0$2");
 }
 
 function Panel({ title, children }: { title: string; children: React.ReactNode }) {
@@ -481,7 +501,7 @@ function RoofResult({
       <div className="flex items-start justify-between gap-3 mb-4">
         <div className="min-w-0">
           <p className="text-xs font-semibold text-trust-700 mb-0.5">{roof.conf >= 1 ? "Your roof, as measured" : "Your address"}</p>
-          <h3 className="text-lg sm:text-xl font-bold text-slate-900 text-balance">{house.address}</h3>
+          <h3 className="text-lg sm:text-xl font-bold text-slate-900 text-balance">{keepPostal(house.address)}</h3>
         </div>
         <button type="button" onClick={onReset} className="shrink-0 text-sm font-semibold text-trust-700 underline underline-offset-4 py-1 cursor-pointer">
           Change

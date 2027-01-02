@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Rebuild the public export, refresh the try-it page's data and status, print the file list to publish.
-usage: refresh_page.py "<coverage sentence>" [--tiles-dir DIR ...] [--shards N] [--no-outlines]
+usage: refresh_page.py "<coverage sentence>" [--tiles-dir DIR ...] [--shards N] [--no-outlines] [--no-export]
   --tiles-dir  tile outputs to merge (<DIR>/<flight>/<tile>.parquet); repeat it or give a comma list.
                Default: JOB1/out/tiles_v8, plus JOB1/out/tiles_v8_2023 when it exists.
                (version 7 as before: --tiles-dir JOB1/out/tiles)
@@ -22,18 +22,21 @@ cmd = ['python3', J + '/pipeline/merge_export.py', '--out', J + '/export', '--sh
 for d in dirs: cmd += ['--tiles-dir', d]
 if '--no-outlines' not in sys.argv: cmd.append('--outlines')
 if '--match-v1' not in sys.argv: cmd.append('--match-v2')   # version-2 address assignment and the address-certainty rule (prep/MATCH_V2.md)
-subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL)
+if '--no-export' not in sys.argv:          # --no-export: keep JOB1/export as it is and only refresh the page's copy and status
+    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL)
 st = json.load(open(J + '/export/stats.json')); meta = json.load(open(J + '/export/meta.json'))
 # three example addresses: conf 2, no flat part, different streets, ordinary size
 streets = {}
 for f in glob.glob(J + '/export/streets/*.json'):
-    for disp, city, key, sh in json.load(open(f)): streets[key] = (disp, city)
+    for row in json.load(open(f)): streets[row[2]] = (row[0], row[1])   # [display, city, key, shard, communities?]
 rnd = random.Random(7); ex = []; seen = set()
 files = sorted(glob.glob(J + '/export/h/*.json')); rnd.shuffle(files)
 for f in files:
     for key, nums in json.load(open(f)).items():
         if key in seen or key not in streets: continue
-        good = [n for n, r in nums.items() if r[4] == 2 and 120 <= r[0] <= 260 and r[2] >= 4 and not (len(r) > 7 and r[7])]
+        if any('~' in n for n in nums): continue               # a street with an address that exists in two places is not an example
+        flat = lambda r: len(r) > 7 and isinstance(r[7], (int, float)) and r[7]   # the last item may be the postal code, a string
+        good = [n for n, r in nums.items() if r[4] == 2 and 120 <= r[0] <= 260 and r[2] >= 4 and not flat(r)]
         if len(good) >= 8:
             n = sorted(good)[len(good) // 2]; seen.add(key)
             ex.append(f"{n} {streets[key][0]}, {streets[key][1]}")

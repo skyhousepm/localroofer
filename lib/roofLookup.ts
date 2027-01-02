@@ -4,11 +4,14 @@
  * static shards under /roofs (format: job 1 data contract).
  *
  *   meta.json            { shards, coverage, flights, ... }
- *   streets/{p}.json     [[display, city, key, shard], ...]   p = first two characters of key
- *   h/{shard}.json       { key: { NUMBER: [sq10, pitch12x10, facets, storeysx10, conf, plan_m2, outline?, flat10?] } }
+ *   streets/{p}.json     [[display, city, key, shard, communities?], ...]   p = first two characters of key
+ *   h/{shard}.json       { key: { NUMBER: [sq10, pitch12x10, facets, storeysx10, conf, plan_m2, outline?, flat10?, postal?] } }
  *
- * Records come with 6, 7 or 8 items: the outline and the flat part are optional,
- * and the 7th item is 0 when a record has a flat part but no outline.
+ * Records come with 6, 7 or 8 numeric items: the outline and the flat part are optional,
+ * and the 7th item is 0 when a record has a flat part but no outline. A record may end
+ * with one string, "M1P4M5" or "M1P4M5|Scarborough": the postal code and, where meta.json
+ * "places" does not already give it for the first half of the code, the community.
+ * The same number on the same street in a second place is stored as "NUMBER~2".
  *
  * This file has no imports on purpose: the same code runs in the browser, on
  * the server and under `node --test`. Reading files is injected as `fetchJson`.
@@ -36,6 +39,8 @@ export interface RoofMeta {
    * when the roofs on either side are the same size.
    */
   approx_towns?: string[];
+  /** Community for the first half of a postal code, where it is not the town itself: { "M1P": "Scarborough" } */
+  places?: Record<string, string>;
 }
 
 /** True when the address sits in a town whose public address points are only approximate. */
@@ -51,6 +56,8 @@ export interface Street {
   /** "airdrierd|toronto" */
   key: string;
   shard: number;
+  /** Set when this street name exists in two or more separate places in the town: ["Etobicoke", "Old Toronto"] */
+  communities?: string[];
 }
 
 export interface Roof {
@@ -74,9 +81,13 @@ export interface House {
   /** Civic number as stored: "217", "12A" */
   number: string;
   street: Street;
-  /** "217 Airdrie Rd, Toronto" */
+  /** "217 Airdrie Rd, Toronto", with the community and postal code when the data has them: "17 Cora Cres, Toronto (Scarborough) M1P 4M5" */
   address: string;
   roof: Roof;
+  /** Postal code without the space ("M1P4M5"), when the data has it */
+  postal?: string;
+  /** Community inside the town ("Scarborough"), when the data names one */
+  community?: string;
 }
 
 export interface Suggestion {
@@ -87,12 +98,18 @@ export interface Suggestion {
   house: House | null;
   /** True when the street type the person typed did not match and we guessed from the name */
   approx: boolean;
+  /** A second line for the list: where a street name that exists twice is ("In Etobicoke and Old Toronto") */
+  note?: string;
 }
 
 export type FindResult =
   | { status: "found"; house: House }
-  /** Several measured houses fit what was typed — ask which one */
-  | { status: "choose"; options: Suggestion[] }
+  /**
+   * Several measured houses fit what was typed — ask which one.
+   * reason "places": the same address exists in two places. reason "postal": a postal code was typed
+   * and no house at that number and street has it (`postal` is the code as typed, formatted).
+   */
+  | { status: "choose"; options: Suggestion[]; reason?: "places" | "postal"; postal?: string }
   /** We know the street but no house number was typed */
   | { status: "no_number"; street: Street }
   /** The street is measured, this number on it is not */
@@ -208,6 +225,36 @@ export interface ParsedAddress {
 }
 
 const UNIT_WORD = "(?:unit|apt|apartment|suite)";
+
+/** "M1P4M5" → "M1P 4M5"; a first half alone stays as it is. */
+export function formatPostal(postal: string): string {
+  const p = postal.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  return p.length > 3 ? `${p.slice(0, 3)} ${p.slice(3)}` : p;
+}
+
+/**
+ * Take a postal code out of typed text, wherever it is: "17 Cora Cres M1P 4M5",
+ * "17 cora cres, toronto, m1p4m5". Returns the text without it and the code in
+ * capitals without the space. A first half alone ("M1P") counts, and so does a code
+ * still being typed at the end of the text ("M1P 4M"). Ontario codes start with K, L, M, N or P.
+ */
+export function extractPostal(input: string): { text: string; postal: string } {
+  const edge = "(^|[\\s,])";
+  const patterns = [
+    new RegExp(`${edge}([klmnp]\\d[a-z])[\\s-]?(\\d[a-z]\\d)(?=$|[\\s,.])`, "i"),
+    new RegExp(`${edge}([klmnp]\\d[a-z])[\\s-]?(\\d[a-z]?)(?=[\\s,.]*$)`, "i"),
+    new RegExp(`${edge}([klmnp]\\d[a-z])()(?=$|[\\s,.])`, "i"),
+  ];
+  for (const pattern of patterns) {
+    const m = input.match(pattern);
+    if (!m || m.index === undefined) continue;
+    const text = (input.slice(0, m.index) + m[1] + input.slice(m.index + m[0].length)).replace(/\s+,/g, ",").replace(/,\s*,/g, ",").replace(/[\s,]+$/, "");
+    // A postal code alone is not an address; leave it for the street search to say so
+    if (!/[a-z0-9]/i.test(text)) continue;
+    return { text, postal: (m[2] + m[3]).toUpperCase() };
+  }
+  return { text: input, postal: "" };
+}
 
 /**
  * Split typed text into civic number and street words. Returns the readings
@@ -342,7 +389,18 @@ function toStreet(row: unknown): Street | null {
     city: typeof row[1] === "string" ? row[1] : "",
     key: row[2],
     shard: Number(row[3]),
+    ...(Array.isArray(row[4]) && row[4].length > 1 ? { communities: row[4].filter((c) => typeof c === "string") as string[] } : {}),
   };
+}
+
+/** The string that may end a record: "M1P4M5", "M1P4M5|Scarborough", "M1P4M5|" (no community) or "|Community". */
+function toPlace(row: unknown, places: Record<string, string> | undefined): { postal: string; community: string } {
+  const last = Array.isArray(row) ? row[row.length - 1] : null;
+  if (typeof last !== "string") return { postal: "", community: "" };
+  const bar = last.indexOf("|");
+  const postal = (bar < 0 ? last : last.slice(0, bar)).toUpperCase();
+  const community = bar < 0 ? places?.[postal.slice(0, 3)] ?? "" : last.slice(bar + 1);
+  return { postal, community };
 }
 
 function toRoof(row: unknown): Roof | null {
@@ -363,8 +421,16 @@ function toRoof(row: unknown): Roof | null {
   };
 }
 
-export function formatAddress(number: string, street: Street): string {
-  return `${number} ${street.display}${street.city ? `, ${street.city}` : ""}`;
+export function formatAddress(number: string, street: Street, postal = "", community = ""): string {
+  const where = community && community !== street.city ? (street.city ? ` (${community})` : `, ${community}`) : "";
+  return `${number} ${street.display}${street.city ? `, ${street.city}` : ""}${where}${postal ? ` ${formatPostal(postal)}` : ""}`;
+}
+
+/** "In Etobicoke and Old Toronto" */
+function communitiesNote(street: Street): string | undefined {
+  const c = street.communities;
+  if (!c || c.length < 2) return undefined;
+  return `In ${c.slice(0, -1).join(", ")} and ${c[c.length - 1]}`;
 }
 
 function streetLabel(street: Street): string {
@@ -411,22 +477,41 @@ export function createRoofLookup(fetchJson: FetchJson, knownMeta?: RoofMeta | nu
     return out;
   }
 
-  /** Every measured house on a street, keyed by civic number. */
-  async function housesOn(street: Street): Promise<Map<string, House>> {
+  /**
+   * Every measured house on a street, keyed by civic number. One number holds one house,
+   * or two when the same address exists in two places ("10" and "10~2" in the file).
+   */
+  async function housesOn(street: Street): Promise<Map<string, House[]>> {
     const m = await meta();
     // Trust the shard rule over the copy in the street file, in case they ever differ
     const shard = m ? shardFor(street.key, m.shards) : street.shard;
     const file = (await load(`h/${shard}.json`)) as Record<string, Record<string, unknown>> | null;
-    const out = new Map<string, House>();
+    const out = new Map<string, House[]>();
     const rows = file?.[street.key];
     if (!rows || typeof rows !== "object") return out;
     for (const [number, row] of Object.entries(rows)) {
       const roof = toRoof(row);
       if (!roof) continue;
-      const n = number.toUpperCase();
-      out.set(n, { number: n, street, address: formatAddress(n, street), roof });
+      const n = number.toUpperCase().replace(/~\d+$/, "");
+      const { postal, community } = toPlace(row, m?.places);
+      const house: House = {
+        number: n,
+        street,
+        address: formatAddress(n, street, postal, community),
+        roof,
+        ...(postal ? { postal } : {}),
+        ...(community ? { community } : {}),
+      };
+      const list = out.get(n);
+      if (list) list.push(house);
+      else out.set(n, [house]);
     }
     return out;
+  }
+
+  /** Of these houses, the ones a typed postal code (or its start) fits; all of them when none was typed. */
+  function withPostal<T>(items: T[], houseOf: (item: T) => House, postal: string): T[] {
+    return postal ? items.filter((item) => (houseOf(item).postal ?? "").startsWith(postal)) : items;
   }
 
   async function matchStreets(parsed: ParsedAddress): Promise<StreetHit[]> {
@@ -462,19 +547,24 @@ export function createRoofLookup(fetchJson: FetchJson, knownMeta?: RoofMeta | nu
       out.push(s);
     };
 
-    for (const parsed of parseAddress(input)) {
+    const { text, postal } = extractPostal(input);
+    for (const parsed of parseAddress(text)) {
       const hits = (await matchStreets(parsed)).slice(0, limit);
       const streetOnly: Suggestion[] = [];
       for (const hit of hits) {
         const base = { street: hit.street, approx: hit.approx };
+        const note = communitiesNote(hit.street);
+        const street: Suggestion = { ...base, label: streetLabel(hit.street), house: null, ...(note ? { note } : {}) };
         if (!parsed.number) {
-          streetOnly.push({ ...base, label: streetLabel(hit.street), house: null });
+          streetOnly.push(street);
           continue;
         }
         const houses = await housesOn(hit.street);
         const exact = houses.get(parsed.number);
         if (exact) {
-          add({ ...base, label: exact.address, house: exact });
+          // A typed postal code narrows the list when a house has it; otherwise every house at the number is offered
+          const fits = withPostal(exact, (h) => h, postal);
+          for (const house of fits.length > 0 ? fits : exact) add({ ...base, label: house.address, house });
           continue;
         }
         // "21" while typing "217": offer the measured numbers that start that way
@@ -482,8 +572,8 @@ export function createRoofLookup(fetchJson: FetchJson, knownMeta?: RoofMeta | nu
           .filter((n) => n.startsWith(parsed.number!))
           .sort(compareNumbers)
           .slice(0, 4);
-        for (const n of starts) add({ ...base, label: houses.get(n)!.address, house: houses.get(n)! });
-        if (starts.length === 0) streetOnly.push({ ...base, label: streetLabel(hit.street), house: null });
+        for (const n of starts) for (const house of houses.get(n)!) add({ ...base, label: house.address, house });
+        if (starts.length === 0) streetOnly.push(street);
       }
       streetOnly.forEach(add);
     }
@@ -492,7 +582,8 @@ export function createRoofLookup(fetchJson: FetchJson, knownMeta?: RoofMeta | nu
 
   /** The answer once the homeowner commits to what they typed. */
   async function find(input: string): Promise<FindResult> {
-    const readings = parseAddress(input).filter((p) => p.tokens.length > 0);
+    const { text, postal } = extractPostal(input);
+    const readings = parseAddress(text).filter((p) => p.tokens.length > 0);
     if (readings.length === 0) return { status: "empty" };
 
     let fallback: FindResult = { status: "street_not_measured" };
@@ -511,15 +602,33 @@ export function createRoofLookup(fetchJson: FetchJson, knownMeta?: RoofMeta | nu
       }
 
       const number = parsed.number;
-      const withHouse: { hit: StreetHit; house: House }[] = [];
+      let withHouse: { hit: StreetHit; house: House }[] = [];
       for (const hit of hits.slice(0, 12)) {
-        const house = (await housesOn(hit.street)).get(number);
-        if (house) withHouse.push({ hit, house });
+        for (const house of (await housesOn(hit.street)).get(number) ?? []) withHouse.push({ hit, house });
       }
+      const option = (w: { hit: StreetHit; house: House }): Suggestion => ({ label: w.house.address, street: w.hit.street, house: w.house, approx: w.hit.approx });
 
       if (withHouse.length > 0) {
+        // A typed postal code decides, when the data has postal codes for these houses
+        if (postal && withHouse.some((w) => w.house.postal)) {
+          const fits = withPostal(withHouse, (w) => w.house, postal);
+          if (fits.length === 0) {
+            // Say so and show what we do hold; never answer with a house at another postal code
+            keep({ status: "choose", reason: "postal", postal: formatPostal(postal), options: withHouse.slice(0, 6).map(option) });
+            continue;
+          }
+          if (fits.length === 1 && !fits[0].hit.approx) return { status: "found", house: fits[0].house };
+          withHouse = fits;
+        }
         const best = withHouse[0].hit.tier;
-        const top = withHouse.filter((w) => w.hit.tier === best);
+        let top = withHouse.filter((w) => w.hit.tier === best);
+        const samePlaceTwice = top.length > 1 && top.every((w) => w.hit.street.key === top[0].hit.street.key);
+        if (samePlaceTwice) {
+          // The same address in two places: a community typed after the comma ("10 Allen Ave, Etobicoke") can settle it
+          const after = parsed.tail.join("");
+          const named = top.filter((w) => w.house.community && after.includes(alnum(w.house.community)));
+          if (named.length === 1) top = named;
+        }
         // Many towns have a Main St. Answer outright only when the typed city matches, or when no
         // city was typed and a single street in the whole survey has that name. A place we cannot
         // tie to the street (tier 2) is never answered outright: the homeowner picks, seeing the city.
@@ -529,10 +638,12 @@ export function createRoofLookup(fetchJson: FetchJson, knownMeta?: RoofMeta | nu
           (best === 1 && count((tier) => tier <= 1) === 1) ||
           (best === 3 && count((tier) => tier === 3) === 1);
         if (top.length === 1 && !top[0].hit.approx && sure) return { status: "found", house: top[0].house };
-        keep({
-          status: "choose",
-          options: withHouse.slice(0, 6).map((w) => ({ label: w.house.address, street: w.hit.street, house: w.house, approx: w.hit.approx })),
-        });
+        // Two places and nothing else in doubt: ask which, and list only those
+        if (samePlaceTwice && top.length > 1 && !top[0].hit.approx && sure) {
+          keep({ status: "choose", reason: "places", options: top.slice(0, 6).map(option) });
+          continue;
+        }
+        keep({ status: "choose", options: withHouse.slice(0, 6).map(option) });
         continue;
       }
 
@@ -544,6 +655,7 @@ export function createRoofLookup(fetchJson: FetchJson, knownMeta?: RoofMeta | nu
       if (hits[0].tier === 1 && hits.filter((h) => !h.approx && h.tier === 1).length > 1) continue;
       const typed = parseInt(number, 10);
       const nearby = Array.from((await housesOn(street)).values())
+        .flat()
         .sort((a, b) => Math.abs(parseInt(a.number, 10) - typed) - Math.abs(parseInt(b.number, 10) - typed))
         .slice(0, 6)
         .sort((a, b) => compareNumbers(a.number, b.number));

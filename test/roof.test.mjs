@@ -14,6 +14,7 @@ import {
 } from "../lib/roofPricing.ts";
 import {
   createRoofLookup, fnv1a, shardFor, streetKey, parseAddress, streetFilePrefixes, describeSurvey, surveyYears, surveyAgeNote, addressIsApproximate,
+  extractPostal, formatPostal, formatAddress,
 } from "../lib/roofLookup.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -642,4 +643,133 @@ test("a town with approximate address points is flagged from the data file, and 
   assert.equal(addressIsApproximate(meta, ""), false);
   assert.equal(addressIsApproximate({}, "Mississauga"), false);
   assert.equal(addressIsApproximate(null, "Mississauga"), false);
+});
+
+/* ── Postal codes and addresses that exist in two places ───────────── */
+
+test("a postal code is read wherever it is typed, with or without the space, in any case", () => {
+  assert.deepEqual(extractPostal("17 Cora Cres M1P 4M5"), { text: "17 Cora Cres", postal: "M1P4M5" });
+  assert.deepEqual(extractPostal("17 cora cres, toronto, m1p4m5"), { text: "17 cora cres, toronto", postal: "M1P4M5" });
+  assert.deepEqual(extractPostal("17 Cora Cres, Toronto (Scarborough) M1P 4M5"), { text: "17 Cora Cres, Toronto (Scarborough)", postal: "M1P4M5" });
+  assert.deepEqual(extractPostal("17 Cora Cres m1p-4m5, Toronto"), { text: "17 Cora Cres, Toronto", postal: "M1P4M5" });
+  assert.equal(extractPostal("M1P 4M5 17 Cora Cres").postal, "M1P4M5");
+  // the first half alone, and a code still being typed
+  assert.deepEqual(extractPostal("17 Cora Cres M1P"), { text: "17 Cora Cres", postal: "M1P" });
+  assert.deepEqual(extractPostal("17 Cora Cres m1p 4m"), { text: "17 Cora Cres", postal: "M1P4M" });
+  assert.equal(extractPostal("m1p 17 cora cres").postal, "M1P");
+  assert.equal(parseAddress(extractPostal("m1p 17 cora cres").text)[0].number, "17");
+  // nothing that is not a postal code
+  for (const plain of ["217 Airdrie Rd", "12A Main St", "12 St. Clair Ave W", "3-217 Airdrie Rd", "Unit 3, 217 Airdrie Rd", "44 Hwy 7 E", "1 K2 Rd"]) {
+    assert.deepEqual(extractPostal(plain), { text: plain, postal: "" });
+  }
+  assert.equal(formatPostal("m1p4m5"), "M1P 4M5");
+  assert.equal(formatPostal("M1P"), "M1P");
+  const street = { display: "Cora Cres", city: "Toronto", key: "coracres|toronto", shard: 0 };
+  assert.equal(formatAddress("17", street, "M1P4M5", "Scarborough"), "17 Cora Cres, Toronto (Scarborough) M1P 4M5");
+  assert.equal(formatAddress("17", street, "M1P4M5", "Toronto"), "17 Cora Cres, Toronto M1P 4M5");
+  assert.equal(formatAddress("17", street), "17 Cora Cres, Toronto");
+});
+
+/** Cora Cres once; Allen Ave twice (Etobicoke and Old Toronto), number 10 in both places, number 12 in one. */
+function postalRoofs() {
+  const cora = streetKey("Cora Cres", "Toronto");
+  const allen = streetKey("Allen Ave", "Toronto");
+  const files = {
+    "meta.json": {
+      version: 1, generated: "2027-01-02", houses: 5, streets: 2, shards: 1, coverage: "test", flights: ["GTA_2023"],
+      places: { M1P: "Scarborough", M8V: "Etobicoke", M4M: "Old Toronto" },
+    },
+    "streets/co.json": [["Cora Cres", "Toronto", cora, 0]],
+    "streets/al.json": [["Allen Ave", "Toronto", allen, 0, ["Etobicoke", "Old Toronto"]]],
+    "h/0.json": {
+      [cora]: { "17": [204, 50, 5, 10, 2, 150, "M1P4M5"], "19": [210, 50, 5, 10, 2, 150, 0, 30, "M1P4M5|"] },
+      [allen]: {
+        "10": [180, 60, 4, 20, 2, 120, "M4M1T4"],
+        "10~2": [250, 40, 6, 10, 1, 170, 0, 40, "M8V1R8"],
+        "12": [190, 60, 4, 20, 2, 120, "M4M1T4|East York"],
+      },
+    },
+  };
+  return createRoofLookup(async (p) => files[p] ?? null);
+}
+
+test("every result carries the postal code and the community", async () => {
+  const lookup = postalRoofs();
+  const cora = await lookup.find("17 Cora Cres, Toronto");
+  assert.equal(cora.status, "found");
+  assert.equal(cora.house.address, "17 Cora Cres, Toronto (Scarborough) M1P 4M5");
+  assert.equal(cora.house.postal, "M1P4M5");
+  assert.equal(cora.house.community, "Scarborough");
+  assert.equal(cora.house.roof.squares, 20.4);
+  assert.equal(cora.house.roof.flatSquares, undefined, "the postal code is not read as a flat part");
+  // the address as shown can be typed back
+  assert.equal((await lookup.find(cora.house.address)).house.address, cora.house.address);
+  // a record with a flat part, and a community written on the record ("" = none, or a name)
+  const flat = (await lookup.find("19 Cora Cres")).house;
+  assert.equal(flat.address, "19 Cora Cres, Toronto M1P 4M5");
+  assert.equal(flat.roof.flatSquares, 3);
+  assert.equal((await lookup.find("12 Allen Ave")).house.address, "12 Allen Ave, Toronto (East York) M4M 1T4");
+});
+
+test("a typed postal code is used when it matches", async () => {
+  const lookup = postalRoofs();
+  for (const typed of ["17 Cora Cres M1P 4M5", "17 cora cres, toronto, m1p4m5", "17 CORA CRESCENT M1P4M5", "17 cora cres m1p"]) {
+    const r = await lookup.find(typed);
+    assert.equal(r.status, "found", typed);
+    assert.equal(r.house.postal, "M1P4M5", typed);
+  }
+});
+
+test("a typed postal code that no house at that number has: said plainly, never another house shown as the answer", async () => {
+  const lookup = postalRoofs();
+  const r = await lookup.find("17 Cora Cres M4B 1B3");
+  assert.equal(r.status, "choose");
+  assert.equal(r.reason, "postal");
+  assert.equal(r.postal, "M4B 1B3");
+  assert.deepEqual(r.options.map((o) => o.label), ["17 Cora Cres, Toronto (Scarborough) M1P 4M5"]);
+  // a wrong first half is a mismatch too, and both houses of a two-place address are listed
+  const two = await lookup.find("10 Allen Ave, Toronto M1P");
+  assert.equal(two.reason, "postal");
+  assert.equal(two.options.length, 2);
+  // data without postal codes: a typed code is ignored, as before
+  const old = createRoofLookup(memoryRoofs({ "5": [200, 60, 4, 20, 2, 150] }));
+  assert.equal((await old.find("5 Test Street Ave M4B 1B3")).status, "found");
+});
+
+test("the same address in two places: no guess, the person picks; a postal code or community goes straight there", async () => {
+  const lookup = postalRoofs();
+  for (const typed of ["10 Allen Ave", "10 Allen Ave, Toronto", "10 allen avenue toronto"]) {
+    const r = await lookup.find(typed);
+    assert.equal(r.status, "choose", typed);
+    assert.equal(r.reason, "places", typed);
+    assert.deepEqual(r.options.map((o) => o.label), ["10 Allen Ave, Toronto (Old Toronto) M4M 1T4", "10 Allen Ave, Toronto (Etobicoke) M8V 1R8"]);
+    assert.deepEqual(r.options.map((o) => o.house.roof.squares), [18, 25], "each choice is its own roof");
+  }
+  const east = await lookup.find("10 Allen Ave M4M 1T4");
+  assert.equal(east.status, "found");
+  assert.equal(east.house.roof.squares, 18);
+  const west = await lookup.find("10 allen ave, toronto, m8v1r8");
+  assert.equal(west.status, "found");
+  assert.equal(west.house.address, "10 Allen Ave, Toronto (Etobicoke) M8V 1R8");
+  assert.equal(west.house.roof.squares, 25);
+  assert.equal(west.house.number, "10");
+  assert.equal((await lookup.find("10 Allen Ave M8V")).house.roof.squares, 25, "the first half is enough");
+  assert.equal((await lookup.find("10 Allen Ave, Etobicoke")).house.roof.squares, 25, "so is the community after a comma");
+  // the number that exists once is answered outright
+  assert.equal((await lookup.find("12 Allen Ave")).status, "found");
+});
+
+test("suggestions show both places, and the communities of a street name that exists twice", async () => {
+  const lookup = postalRoofs();
+  assert.deepEqual((await lookup.suggest("10 Allen")).map((s) => s.label), [
+    "10 Allen Ave, Toronto (Old Toronto) M4M 1T4",
+    "10 Allen Ave, Toronto (Etobicoke) M8V 1R8",
+  ]);
+  assert.deepEqual((await lookup.suggest("10 Allen Ave M8V 1")).map((s) => s.label), ["10 Allen Ave, Toronto (Etobicoke) M8V 1R8"]);
+  const street = (await lookup.suggest("Allen"))[0];
+  assert.equal(street.label, "Allen Ave, Toronto");
+  assert.equal(street.note, "In Etobicoke and Old Toronto");
+  assert.equal((await lookup.suggest("Cora"))[0].note, undefined);
+  // no "10~2" leaks out as a house number
+  assert.ok((await lookup.suggest("1 Allen")).every((s) => !s.label.includes("~")));
 });

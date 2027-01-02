@@ -64,6 +64,7 @@ JOB1 = os.path.dirname(HERE)
 LEAF_ON = {"York_2019"}                    # Aug-Sep. GTA2014 / GTA2015 are April, PEEL is May.
 NUM_RE = re.compile(r"^[0-9]{1,6}[A-Z]{0,2}$")
 KEY_RE = re.compile(r"^[a-z0-9]+\|[a-z0-9]*$")
+SAME_PLACE_M = 500      # records of one number + street + town farther apart than this are different houses
 FLAT_MIN_SHARE = 0.05       # below this the flat part is not exported (flat10 omitted)
 PART_FLAT_SHARE = 0.3       # from here: "part flat roof", conf 1 at most
 FLAT_SHARE = 0.8            # from here: "flat roof"
@@ -617,7 +618,13 @@ def main():
 
     # addresses -> buildings
     addr_path = a.addresses_v2 if a.match_v2 else a.addresses
-    ad = pd.read_parquet(addr_path, columns=["number", "street_disp", "city", "key", "bid"] + (["bid_how"] if a.match_v2 else []))
+    import pyarrow.parquet as _pq
+    extra = [c for c in ["postcode", "community", "borough", "x", "y"] if c in _pq.read_schema(addr_path).names]
+    ad = pd.read_parquet(addr_path, columns=["number", "street_disp", "city", "key", "bid"] + (["bid_how"] if a.match_v2 else []) + extra)
+    ad = ad.rename(columns={"x": "ax", "y": "ay"})          # the address point; the merged table has the building's x, y
+    for c in ["postcode", "community", "borough"]:
+        if c not in ad.columns:
+            ad[c] = ""
     match_stats = None
     if a.match_v2:          # what the version-2 assignment leaves unpublished because the roof it names was never measured
         tied = ad["bid"].notna(); on_m = tied & ad["bid"].isin(set(m["bid"]))
@@ -645,7 +652,35 @@ def main():
     if a.match_v2:
         ad["_in"] = (ad["bid_how"].fillna("") == "in")
         ad = ad.sort_values("_in", ascending=False, kind="stable")  # of one civic number's records keep one that lies inside a footprint
-    ad = ad.drop_duplicates(["key", "NUMBER"], keep="first")        # units of one civic number collapse
+    # The same number + street + town can be two houses in two places (Toronto kept the street names of its old
+    # boroughs: 10 Allen Ave is in Etobicoke and in Old Toronto, 12 km apart). Records of one civic number that lie
+    # more than SAME_PLACE_M from the first one are another place; each place is kept. Place 0 is the record that
+    # won before this rule, so a reader that does not know about places sees what it saw before.
+    ad["_place"] = 0
+    dup_stats = dict(rule="records of one number + street + town more than %d m apart are different houses; all are kept" % SAME_PLACE_M,
+                     addresses_in_two_or_more_places=0, extra_houses_kept=0, told_apart_by_postal_code=0, by_municipality={})
+    if "ax" in ad.columns:
+        g = ad.groupby(["key", "NUMBER"], sort=False)
+        wide = ((g["ax"].transform("max") - g["ax"].transform("min")) > SAME_PLACE_M) | ((g["ay"].transform("max") - g["ay"].transform("min")) > SAME_PLACE_M)
+        place = {}
+        for _, g2 in ad[wide.fillna(False)].groupby(["key", "NUMBER"], sort=False):
+            anchors = []
+            for ix, x_, y_ in zip(g2.index, g2["ax"].values, g2["ay"].values):
+                for k_, (px, py) in enumerate(anchors):
+                    if math.hypot(x_ - px, y_ - py) <= SAME_PLACE_M:
+                        break
+                else:
+                    anchors.append((x_, y_)); k_ = len(anchors) - 1
+                place[ix] = k_
+        if place:
+            ad.loc[list(place), "_place"] = list(place.values())
+    ad = ad.drop_duplicates(["key", "NUMBER", "_place"], keep="first")   # units of one civic number collapse
+    if int(ad["_place"].max()) > 0:
+        dg = ad[ad.groupby(["key", "NUMBER"])["_place"].transform("max") > 0].groupby(["key", "NUMBER"])
+        npc = dg["postcode"].nunique(dropna=False); sz = dg.size()
+        dup_stats.update(addresses_in_two_or_more_places=int(len(sz)), extra_houses_kept=int((sz - 1).sum()),
+                         told_apart_by_postal_code=int((npc == sz).sum()),
+                         by_municipality={str(k): int(v) for k, v in dg["city"].first().value_counts().items()})
     ad["n_here"] = ad.groupby("bid")["NUMBER"].transform("size")
     if a.match_v2:
         ad["n_in"] = ad.groupby("bid")["_in"].transform("sum")
@@ -722,6 +757,51 @@ def main():
     dump = lambda o, p: open(p, "w", encoding="utf-8").write(json.dumps(o, ensure_ascii=False, separators=(",", ":")))
     shards = [dict() for _ in range(a.shards)]
     keys = j["key"].values; nums = j["NUMBER"].values; sh = j["shard"].values; bids = j["bid"].values
+    # postal code and community: the last item of a record, a string "M1P4M5" or "M1P4M5|Community". The community is
+    # written only where it is not what meta.json "places" gives for the first half of the postal code.
+    pcs = j["postcode"].fillna("").astype(str).str.upper().str.replace(r"[^A-Z0-9]", "", regex=True)
+    pcs = pcs.where(pcs.str.match(r"^[A-Z][0-9][A-Z][0-9][A-Z][0-9]$"), "").values
+    cityv = j["city"].fillna("").astype(str).values
+    comm = j["community"].fillna("").astype(str).str.strip().values
+    boro = j["borough"].fillna("").astype(str).str.strip().values
+    comm = np.where((comm == cityv) & (boro != "") & (boro != cityv), boro, comm)    # "Toronto" inside Toronto is "Old Toronto"
+    comm = np.where(comm == cityv, "", comm).astype(object)                          # a community is named only when it is not the town
+    fsa = np.array([p_[:3] for p_ in pcs], dtype=object)
+    places = {}
+    cdf = pd.DataFrame(dict(f=fsa, c=comm))
+    cdf = cdf[cdf["f"] != ""]
+    for f_, c_ in cdf.groupby("f")["c"].agg(lambda v: v.value_counts().index[0]).items():
+        if c_:
+            places[f_] = c_
+    tails = []
+    for i in range(len(j)):
+        d_ = places.get(fsa[i], "")
+        tails.append(pcs[i] if comm[i] == d_ else pcs[i] + "|" + comm[i])
+    # streets that exist in two or more separate places: the communities, for the suggestion list
+    street_comms = {}
+    cx_ = np.floor(j["ax"].values / 1000.0) if "ax" in j.columns else None
+    if cx_ is not None:
+        cy_ = np.floor(j["ay"].values / 1000.0)
+        cand = pd.DataFrame(dict(key=keys, c=comm, cx=cx_, cy=cy_)).dropna()
+        cand = cand[cand.groupby("key")["c"].transform("nunique") > 1]
+        for k_, g2 in cand.groupby("key", sort=False):
+            cells = set(zip(g2["cx"].astype(int), g2["cy"].astype(int))); comp = {}
+            for c0 in cells:                                 # cells of 1 km that touch (corners too) are one place
+                if c0 in comp: continue
+                comp[c0] = c0; stack = [c0]
+                while stack:
+                    a_, b_ = stack.pop()
+                    for da in (-1, 0, 1):
+                        for db in (-1, 0, 1):
+                            nb = (a_ + da, b_ + db)
+                            if nb in cells and nb not in comp:
+                                comp[nb] = c0; stack.append(nb)
+            if len(set(comp.values())) < 2: continue
+            lab = [comp[c_] for c_ in zip(g2["cx"].astype(int), g2["cy"].astype(int))]
+            tops = sorted(set(pd.DataFrame(dict(l=lab, c=g2["c"].values)).groupby("l")["c"].agg(lambda v: v.value_counts().index[0])) - {""})
+            if len(tops) >= 2:
+                street_comms[k_] = "|".join(tops)
+    plc = j["_place"].values
     for i in range(len(j)):
         rec = [int(sq10[i]), int(p10[i]), int(fac[i]), int(st10[i]), int(conf[i]), int(plan_i[i])]
         o = outl.get(bids[i]) if a.outlines else None
@@ -730,15 +810,19 @@ def main():
             rec.append(int(flat10[i]))
         elif o:
             rec.append(o)
-        shards[sh[i]].setdefault(keys[i], {})[nums[i]] = rec
+        if tails[i]:
+            rec.append(tails[i])                            # always last, always a string
+        shards[sh[i]].setdefault(keys[i], {})[nums[i] if plc[i] == 0 else "%s~%d" % (nums[i], plc[i] + 1)] = rec
     for s in range(a.shards):
         dump(shards[s], os.path.join(tmp, "h", "%d.json" % s))
     st = j.groupby("key").agg(display=("street_disp", "first"), city=("city", "first"), shard=("shard", "first")).reset_index()
+    st["comms"] = st["key"].map(street_comms).fillna("")
     st["display"] = st["display"].fillna(""); st["city"] = st["city"].fillna("")
     st["p"] = [(k.split("|")[0][:2]).ljust(2, "_") for k in st["key"]]
     for p, g in st.groupby("p"):
         g = g.sort_values(["display", "city"], kind="stable")
-        dump([[d_, c_, k_, int(s_)] for d_, c_, k_, s_ in zip(g["display"], g["city"], g["key"], g["shard"])], os.path.join(tmp, "streets", "%s.json" % p))
+        dump([[d_, c_, k_, int(s_)] + ([cm_.split("|")] if cm_ else []) for d_, c_, k_, s_, cm_ in zip(g["display"], g["city"], g["key"], g["shard"], g["comms"])],
+             os.path.join(tmp, "streets", "%s.json" % p))
     cities = j["city"].fillna("").replace("", "unknown").value_counts()
     coverage = a.coverage or ("%d LiDAR tiles so far: " % rows["tile"].nunique() + ", ".join("%s (%d)" % (c, k) for c, k in cities.head(6).items()))
     # flights behind a published value, oldest first, and the year each address was last seen
@@ -756,6 +840,8 @@ def main():
                 latest_survey_year=(max(flight_years) if flight_years else None), houses_by_survey_year=by_year, method_version=int(method_version))
     if place_stats is not None:     # towns whose address points are spaced along the street: the page says so beside a result there
         meta["approx_towns"] = [c for c in place_stats["approximate_towns"] if c in set(j["city"].values)]
+    meta["places"] = places
+    meta["duplicate_addresses"] = dup_stats["addresses_in_two_or_more_places"]
     dump(meta, os.path.join(tmp, "meta.json"))
     # flat and part-flat roofs: counts, and how many addresses are priced under the old and the new rule
     cls = j["flat_class"].values
@@ -800,6 +886,9 @@ def main():
         conf_counts_buildings={str(k): int(v) for k, v in m["conf"].value_counts().sort_index().items()},
         buildings_by_flights={str(k): int(v) for k, v in m["flights"].value_counts().sort_index().items()},
         shared_roof_addresses=int(shared.sum()), skipped_malformed_numbers=n_bad_num,
+        duplicate_addresses=dict(dup_stats, conf_of_extra_houses={str(k): int(v) for k, v in pd.Series(conf[plc > 0]).value_counts().sort_index().items()},
+                                 streets_in_two_places=int(len(street_comms)), records_with_postal_code=int(sum(1 for t in tails if t[:1].isalpha())),
+                                 records_with_community_written=int(sum(1 for t in tails if "|" in t)), places_in_meta=int(len(places))),
         why_counts={str(k): int(v) for k, v in m.loc[m["conf"] < 2, "why"].value_counts().head(25).items()},
         cross_flight_agreement=agreement(m),
         three_flights=three, v8_over_v7=ratio,
